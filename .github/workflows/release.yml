@@ -63,6 +63,46 @@ jobs:
       - name: Install frontend dependencies
         run: bun install
 
+      - name: Prepare Apple signing & notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            echo "::notice::APPLE_CERTIFICATE is not configured; building unsigned macOS bundle"
+            exit 0
+          fi
+          {
+            echo "APPLE_CERTIFICATE<<EOF_APPLE_CERT"
+            printf '%s\n' "$APPLE_CERTIFICATE"
+            echo "EOF_APPLE_CERT"
+            echo "APPLE_CERTIFICATE_PASSWORD<<EOF_APPLE_CERT_PW"
+            printf '%s\n' "$APPLE_CERTIFICATE_PASSWORD"
+            echo "EOF_APPLE_CERT_PW"
+            echo "APPLE_SIGNING_IDENTITY<<EOF_APPLE_SIGN_ID"
+            printf '%s\n' "$APPLE_SIGNING_IDENTITY"
+            echo "EOF_APPLE_SIGN_ID"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+          } >> "$GITHUB_ENV"
+          if [ -n "${APPLE_API_KEY_P8:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+            key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+            chmod 600 "$key_path"
+            {
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$key_path"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -77,6 +117,11 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
+
+      - name: Clean up Apple signing key
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
 
   publish-release:
     needs: publish-tauri

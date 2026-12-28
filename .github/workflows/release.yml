@@ -16,24 +16,57 @@ jobs:
       contents: write
     strategy:
       fail-fast: false
+      # One physical MacBook runner: macOS jobs must not overlap.
+      max-parallel: 1
       matrix:
         include:
           - platform: macos-latest
             args: --target aarch64-apple-darwin
+            runs-on: [self-hosted, macOS, ARM64, piu-mac]
+            self_hosted: true
           - platform: macos-latest
             args: --target x86_64-apple-darwin
+            runs-on: [self-hosted, macOS, ARM64, piu-mac]
+            self_hosted: true
           - platform: ubuntu-24.04
             args: --bundles deb,rpm
+            runs-on: ubuntu-24.04
           - platform: windows-latest
             args: ''
+            runs-on: windows-latest
 
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runs-on }}
+    # A hung job would otherwise block the other macOS target for 6 hours.
+    # Time spent waiting for a runner does not count.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          clean: true
+
+      - name: Prefer rustup cargo and a persistent target dir
+        if: matrix.self_hosted
+        shell: bash
+        run: |
+          mkdir -p "$HOME/actions-runner-piu/cache/cargo-target"
+          echo "CARGO_TARGET_DIR=$HOME/actions-runner-piu/cache/cargo-target" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - name: Setup Bun
+        if: ${{ !matrix.self_hosted }}
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Bun (self-hosted, isolated from the owner's ~/.bun)
+        if: matrix.self_hosted
+        uses: oven-sh/setup-bun@v2
+        env:
+          # The action installs into $HOME/.bun. On the self-hosted Mac that would
+          # replace the bun of its owner, so install into the job temp dir instead.
+          HOME: ${{ runner.temp }}
         with:
           bun-version: latest
 
@@ -43,6 +76,7 @@ jobs:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
+        if: ${{ !matrix.self_hosted }}
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -63,7 +97,7 @@ jobs:
       - name: Install frontend dependencies
         run: bun install
 
-      - name: Prepare Apple signing & notarization
+      - name: Prepare Developer ID signing in a temporary keychain
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -76,32 +110,88 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           set -euo pipefail
-          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
-            echo "::notice::APPLE_CERTIFICATE is not configured; building unsigned macOS bundle"
-            exit 0
+          # Sign with "Developer ID Application: PEILIN WU (576B5B7T4U)" and notarize.
+          # Never use the GFIT identity (435G8DAVFP) that is also in the login keychain.
+          #
+          # Do not hand APPLE_CERTIFICATE to Tauri: its bundler creates its own
+          # keychain in ~/Library/Keychains and appends it to the user keychain
+          # search list for the whole build. Instead import the certificate into a
+          # temporary keychain under RUNNER_TEMP that is never added to the search
+          # list, and put a codesign wrapper first on PATH that passes
+          # --keychain <that keychain>. codesign from a headless session hangs when
+          # it has to look the identity up in the login keychain.
+          expected_identity="Developer ID Application: PEILIN WU (576B5B7T4U)"
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_P8; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::Secret $v is not set; refusing to ship an unsigned macOS build."
+              exit 1
+            fi
+          done
+          if [ "$APPLE_SIGNING_IDENTITY" != "$expected_identity" ] || [ "$APPLE_TEAM_ID" != "576B5B7T4U" ]; then
+            echo "::error::APPLE_SIGNING_IDENTITY / APPLE_TEAM_ID are not the PEILIN WU team (576B5B7T4U)."
+            exit 1
           fi
+          identity="$APPLE_SIGNING_IDENTITY"
+
+          dir="$RUNNER_TEMP/piu-devid-signing"
+          rm -rf "$dir"
+          mkdir -p "$dir/bin"
+          chmod 700 "$dir"
+          kc="$dir/piu-ci-signing.keychain-db"
+          kcpass="$(openssl rand -hex 24)"
+          security create-keychain -p "$kcpass" "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          # No auto-lock during a long build.
+          security set-keychain-settings "$kc"
+
+          p12="$dir/certificate.p12"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$p12"
+          chmod 600 "$p12"
+          security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild >/dev/null
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc" >/dev/null
+
+          found="$(security find-identity -v -p codesigning "$kc")"
+          echo "$found"
+          if ! printf '%s\n' "$found" | grep -qF "$identity"; then
+            echo "::error::The imported certificate is not $identity."
+            exit 1
+          fi
+          if printf '%s\n' "$found" | grep -qF "435G8DAVFP"; then
+            echo "::error::The imported certificate belongs to the GFIT team."
+            exit 1
+          fi
+
+          key="$dir/AuthKey_notarization.p8"
+          ( umask 077 && printf '%s' "$APPLE_API_KEY_P8" > "$key" )
+
+          cat > "$dir/bin/codesign" <<'WRAP'
+          #!/bin/bash
+          # Added by the Release workflow: sign with the job's temporary keychain.
+          for a in "$@"; do
+            if [ "$a" = "--keychain" ]; then
+              exec /usr/bin/codesign "$@"
+            fi
+          done
+          if [ -n "${PIU_SIGN_KEYCHAIN:-}" ]; then
+            exec /usr/bin/codesign --keychain "$PIU_SIGN_KEYCHAIN" "$@"
+          fi
+          exec /usr/bin/codesign "$@"
+          WRAP
+          chmod 755 "$dir/bin/codesign"
+
+          echo "$dir/bin" >> "$GITHUB_PATH"
           {
-            echo "APPLE_CERTIFICATE<<EOF_APPLE_CERT"
-            printf '%s\n' "$APPLE_CERTIFICATE"
-            echo "EOF_APPLE_CERT"
-            echo "APPLE_CERTIFICATE_PASSWORD<<EOF_APPLE_CERT_PW"
-            printf '%s\n' "$APPLE_CERTIFICATE_PASSWORD"
-            echo "EOF_APPLE_CERT_PW"
-            echo "APPLE_SIGNING_IDENTITY<<EOF_APPLE_SIGN_ID"
-            printf '%s\n' "$APPLE_SIGNING_IDENTITY"
-            echo "EOF_APPLE_SIGN_ID"
+            echo "PIU_SIGN_KEYCHAIN=$kc"
+            echo "APPLE_SIGNING_IDENTITY=$identity"
             echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            echo "APPLE_API_KEY=$APPLE_API_KEY"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            echo "APPLE_API_KEY_PATH=$key"
           } >> "$GITHUB_ENV"
-          if [ -n "${APPLE_API_KEY_P8:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
-            key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
-            printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
-            chmod 600 "$key_path"
-            {
-              echo "APPLE_API_KEY=$APPLE_API_KEY"
-              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
-              echo "APPLE_API_KEY_PATH=$key_path"
-            } >> "$GITHUB_ENV"
-          fi
+          # Deliberately not exporting APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD.
 
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
@@ -109,6 +199,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # tauri-action defaults this to 'true' so GitHub-hosted Macs get a
+          # Finder-styled DMG. That AppleScript times out with -1712 on this
+          # self-hosted runner when the screen is locked. 'false' lets the
+          # bundler see CI=true and pass --skip-jenkins to bundle_dmg.sh.
+          TAURI_BUNDLER_DMG_IGNORE_CI: ${{ matrix.self_hosted && 'false' || 'true' }}
         with:
           tagName: v__VERSION__
           releaseName: 'piu v__VERSION__'
@@ -118,10 +213,129 @@ jobs:
           includeUpdaterJson: true
           args: ${{ matrix.args }}
 
-      - name: Clean up Apple signing key
+      - name: Notarize and staple the disk image, then verify signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Tauri signs, notarizes and staples the .app (and signs the .dmg), and
+          # packs the stapled .app into the updater .app.tar.gz. It does not
+          # notarize the .dmg, so do that here and replace the .dmg that
+          # tauri-action already uploaded to the draft release.
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+          else
+            version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          target_dir="${CARGO_TARGET_DIR:-src-tauri/target}"
+          triple="${{ matrix.args }}"
+          triple="${triple#--target }"
+          bundle="$target_dir/$triple/release/bundle"
+          app="$bundle/macos/Piu.app"
+          dmg="$(ls "$bundle"/dmg/*.dmg | head -n 1)"
+          identity="$APPLE_SIGNING_IDENTITY"
+
+          echo "Notarizing $(basename "$dmg")"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --output-format json \
+            | tee "$RUNNER_TEMP/piu-dmg-notarization.json"
+          grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/piu-dmg-notarization.json"
+          xcrun stapler staple "$dmg"
+
+          echo "== app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'Authority|TeamIdentifier|Timestamp|flags'
+          info="$(codesign -dv --verbose=2 "$app" 2>&1)"
+          grep -qF "Authority=$identity" <<<"$info"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          xcrun stapler validate "$app"
+          spctl -a -vvv -t exec "$app"
+          out="$(spctl -a -vvv -t exec "$app" 2>&1)"
+          grep -q 'Notarized Developer ID' <<<"$out"
+
+          echo "== dmg"
+          codesign --verify --verbose=2 "$dmg"
+          info="$(codesign -dv --verbose=2 "$dmg" 2>&1)"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          xcrun stapler validate "$dmg"
+          spctl -a -vvv -t install "$dmg"
+          out="$(spctl -a -vvv -t install "$dmg" 2>&1)"
+          grep -q 'Notarized Developer ID' <<<"$out"
+
+          echo "== updater archive"
+          tar="$(ls "$bundle"/macos/*.app.tar.gz | head -n 1)"
+          x="$(mktemp -d)"
+          tar -xzf "$tar" -C "$x"
+          xcrun stapler validate "$x/Piu.app"
+          info="$(codesign -dv --verbose=2 "$x/Piu.app" 2>&1)"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          rm -rf "$x"
+
+          echo "== replace the uploaded dmg on the draft release"
+          case "$triple" in
+            aarch64-apple-darwin) arch=aarch64 ;;
+            x86_64-apple-darwin) arch=x64 ;;
+            *) echo "unexpected target $triple"; exit 1 ;;
+          esac
+          up="$(mktemp -d)/Piu_${version}_${arch}.dmg"
+          cp "$dmg" "$up"
+          gh release upload "v$version" "$up" --clobber -R "$GITHUB_REPOSITORY"
+          rm -f "$up"
+
+      - name: Clean up temporary signing keychain
         if: always() && runner.os == 'macOS'
         shell: bash
-        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+        run: |
+          set +e
+          # Never touch the user keychain search list. Only delete this job's
+          # temporary keychain and the notarization key.
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            if [ -d "$RUNNER_TEMP/piu-devid-signing" ]; then
+              security delete-keychain "$RUNNER_TEMP/piu-devid-signing/piu-ci-signing.keychain-db" 2>/dev/null || true
+              rm -rf "$RUNNER_TEMP/piu-devid-signing"
+            fi
+            rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP"/piu-ci-signing.keychain-db || true
+          fi
+          exit 0
+
+      - name: Clean self-hosted build artifacts
+        if: ${{ always() && matrix.self_hosted }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          echo "Disk before cleanup:"
+          df -h "$HOME" || true
+
+          # Workspace outputs. Do not touch shared tool caches outside the
+          # workspace (~/.cargo registry, rustup, bun cache).
+          rm -rf \
+            node_modules \
+            .next \
+            out \
+            dist \
+            src-tauri/target \
+            src-tauri/gen
+
+          # Packaged app/DMG artifacts live in CARGO_TARGET_DIR. Remove only
+          # those bundles; keep the Rust incremental compile cache.
+          target_dir="${CARGO_TARGET_DIR:-$HOME/actions-runner-piu/cache/cargo-target}"
+          if [ -d "$target_dir" ]; then
+            find "$target_dir" -type d -name bundle -print0 2>/dev/null |
+              while IFS= read -r -d '' b; do
+                rm -rf "$b"
+              done
+            find "$target_dir" \( -name '*.app' -o -name '*.dmg' -o -name '*.tar.gz' -o -name '*.sig' \) -print0 2>/dev/null |
+              while IFS= read -r -d '' f; do
+                rm -rf "$f"
+              done
+          fi
+
+          echo "Disk after cleanup:"
+          df -h "$HOME" || true
+          exit 0
 
   publish-release:
     needs: publish-tauri

@@ -352,7 +352,7 @@ jobs:
 
   update-homebrew-cask:
     needs: publish-release
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -368,8 +368,8 @@ jobs:
         run: |
           gh release download "v${VERSION}" --repo "$REPO" --pattern "Piu_${VERSION}_aarch64.dmg" --output arm64.dmg
           gh release download "v${VERSION}" --repo "$REPO" --pattern "Piu_${VERSION}_x64.dmg" --output x64.dmg
-          SHA_ARM64=$(shasum -a 256 arm64.dmg | cut -d' ' -f1)
-          SHA_X64=$(shasum -a 256 x64.dmg | cut -d' ' -f1)
+          SHA_ARM64=$(sha256sum arm64.dmg | cut -d' ' -f1)
+          SHA_X64=$(sha256sum x64.dmg | cut -d' ' -f1)
           if [ "$SHA_ARM64" = "$SHA_X64" ]; then
             echo "::error::ARM64 and x64 DMGs have identical SHA256 — download likely failed"
             exit 1
@@ -422,7 +422,7 @@ jobs:
           # Get current file SHA (needed for update)
           CURRENT_SHA=$(gh api repos/dickwu/homebrew-tap/contents/Casks/piu.rb --jq '.sha' 2>/dev/null || echo "")
 
-          ENCODED=$(echo "$CASK_CONTENT" | base64)
+          ENCODED=$(printf '%s\n' "$CASK_CONTENT" | base64 -w 0)
 
           if [ -n "$CURRENT_SHA" ]; then
             gh api repos/dickwu/homebrew-tap/contents/Casks/piu.rb \

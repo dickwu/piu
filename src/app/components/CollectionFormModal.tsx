@@ -1,7 +1,7 @@
 'use client';
 
 import { Modal, Input, Button, App } from 'antd';
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 import { HeadersEditor } from './HeadersEditor';
 import type { KeyValuePair } from '../types';
 
@@ -45,6 +45,7 @@ export function CollectionFormModal({
   onSave,
 }: CollectionFormModalProps) {
   const { message } = App.useApp();
+  const formId = useId();
   const [name, setName] = useState('');
   const [pathPrefix, setPathPrefix] = useState('');
   const [description, setDescription] = useState('');
@@ -110,8 +111,9 @@ export function CollectionFormModal({
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: '8px 0' }}>
         <div>
-          <label style={labelStyle}>Name</label>
+          <label htmlFor={`${formId}-name`} style={labelStyle}>Name</label>
           <Input
+            id={`${formId}-name`}
             placeholder="My Collection"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -122,8 +124,9 @@ export function CollectionFormModal({
         </div>
 
         <div>
-          <label style={labelStyle}>Path Prefix</label>
+          <label htmlFor={`${formId}-path-prefix`} style={labelStyle}>Path Prefix</label>
           <Input
+            id={`${formId}-path-prefix`}
             className="input-mono"
             placeholder="/api/v1"
             value={pathPrefix}
@@ -136,8 +139,9 @@ export function CollectionFormModal({
         </div>
 
         <div>
-          <label style={labelStyle}>Description</label>
+          <label htmlFor={`${formId}-description`} style={labelStyle}>Description</label>
           <Input.TextArea
+            id={`${formId}-description`}
             placeholder="Describe this collection..."
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -146,7 +150,7 @@ export function CollectionFormModal({
         </div>
 
         <div>
-          <label style={labelStyle}>Shared Headers</label>
+          <span style={labelStyle}>Shared Headers</span>
           <div className="mb-1 text-xs" style={{ color: 'var(--text-tertiary)' }}>
             Applied to all requests in this collection. Request-level headers override these.
           </div>

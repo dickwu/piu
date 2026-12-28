@@ -88,7 +88,8 @@ pub fn extract_from_body(body: &str, selector: &str) -> ExtractionResult {
     if nodes.len() == 1 {
         let node = nodes[0];
         match node {
-            Value::Object(_) | Value::Array(_) => ExtractionResult::NonScalar,
+            Value::Array(items) => ExtractionResult::Array(items.clone()),
+            Value::Object(_) => ExtractionResult::NonScalar,
             _ => ExtractionResult::Scalar(stringify_value(node)),
         }
     } else {

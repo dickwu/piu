@@ -1,7 +1,7 @@
 'use client';
 
 import { Modal, Input, Button } from 'antd';
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 
 interface EnvironmentFormModalProps {
   open: boolean;
@@ -24,6 +24,7 @@ export function EnvironmentFormModal({
   onClose,
   onSave,
 }: EnvironmentFormModalProps) {
+  const formId = useId();
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
   const [saving, setSaving] = useState(false);
@@ -83,8 +84,9 @@ export function EnvironmentFormModal({
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: '8px 0' }}>
         <div>
-          <label style={labelStyle}>Name</label>
+          <label htmlFor={`${formId}-name`} style={labelStyle}>Name</label>
           <Input
+            id={`${formId}-name`}
             placeholder="Production"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -101,8 +103,9 @@ export function EnvironmentFormModal({
         </div>
 
         <div>
-          <label style={labelStyle}>Host (required)</label>
+          <label htmlFor={`${formId}-host-required`} style={labelStyle}>Host (required)</label>
           <Input
+            id={`${formId}-host-required`}
             className="input-mono"
             placeholder="https://api.example.com"
             value={host}

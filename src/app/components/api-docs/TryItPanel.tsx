@@ -1,5 +1,6 @@
 'use client';
 
+import { methodColor, statusColor, statusBg } from '../shared/semanticColors';
 import { Button, Tag, Flex, Spin, Tabs } from 'antd';
 import { PlayCircleOutlined } from '@ant-design/icons';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -19,28 +20,6 @@ interface Props {
   method: string;
 }
 
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#52c41a',
-  POST: '#1677ff',
-  PUT: '#fa8c16',
-  DELETE: '#ff4d4f',
-  PATCH: '#722ed1',
-  HEAD: '#22d3ee',
-  OPTIONS: '#a78bfa',
-};
-
-function statusColor(status: number): string {
-  if (status < 300) return '#52c41a';
-  if (status < 400) return '#fa8c16';
-  return '#ff4d4f';
-}
-
-function statusBg(status: number): string {
-  if (status < 300) return 'rgba(82, 196, 26, 0.1)';
-  if (status < 400) return 'rgba(250, 140, 22, 0.1)';
-  return 'rgba(255, 77, 79, 0.1)';
-}
-
 function formatBody(body: string): string {
   try {
     return JSON.stringify(JSON.parse(body), null, 2);
@@ -56,9 +35,14 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
   const [config, setConfig] = useState<RequestConfig | null>(null);
   const [configLoading, setConfigLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('body');
+  const run = useRef<string | null>(null);
   const unlistenRef = useRef<UnlistenFn | null>(null);
 
   useEffect(() => {
+    let stale = false;
+    setExecuting(false);
+    setResponse(null);
+    setExecError(null);
     if (!requestId) {
       setConfig(null);
       return;
@@ -67,21 +51,21 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
     setConfigLoading(true);
     invoke<ApiRequest | null>('get_request', { id: requestId })
       .then((req) => {
-        setConfig(req ? parseConfig(req.config) : null);
+        if (!stale) setConfig(req ? parseConfig(req.config) : null);
       })
       .catch(() => {
-        setConfig(null);
+        if (!stale) setConfig(null);
       })
       .finally(() => {
-        setConfigLoading(false);
+        if (!stale) setConfigLoading(false);
       });
-  }, [requestId]);
-
-  useEffect(() => {
     return () => {
+      stale = true;
+      run.current = null;
       unlistenRef.current?.();
+      unlistenRef.current = null;
     };
-  }, []);
+  }, [requestId]);
 
   // Auto-switch to body tab for POST/PUT/PATCH when a model is linked
   useEffect(() => {
@@ -97,7 +81,7 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
   }, []);
 
   const handleExecute = useCallback(async () => {
-    if (!requestId || !config) return;
+    if (!requestId || !config || run.current) return;
 
     unlistenRef.current?.();
     setExecuting(true);
@@ -105,6 +89,7 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
     setExecError(null);
 
     const executionId = crypto.randomUUID();
+    run.current = executionId;
 
     try {
       // Save edited config before executing
@@ -112,27 +97,37 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
         input: { id: requestId, config: JSON.stringify(config) },
       });
 
+      if (run.current !== executionId) return;
       const unlisten = await listen<ExecutionProgress>(
         'request-progress',
         (event) => {
           const progress = event.payload;
-          if (progress.execution_id !== executionId) return;
+          if (progress.execution_id !== executionId || run.current !== executionId) return;
 
           if (progress.phase === 'complete' && progress.response) {
             setResponse(progress.response);
             setExecuting(false);
+            run.current = null;
+            unlistenRef.current = null;
             unlisten();
           } else if (progress.phase === 'error') {
             setExecError(progress.error ?? 'Unknown error');
             setExecuting(false);
+            run.current = null;
+            unlistenRef.current = null;
             unlisten();
           }
         },
       );
+      if (run.current !== executionId) return unlisten();
       unlistenRef.current = unlisten;
 
       await invoke('execute_request_by_id', { requestId, executionId });
     } catch (err) {
+      if (run.current !== executionId) return;
+      run.current = null;
+      unlistenRef.current?.();
+      unlistenRef.current = null;
       setExecError(err instanceof Error ? err.message : String(err));
       setExecuting(false);
     }
@@ -168,8 +163,8 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
       <Flex align="center" gap={8} style={{ marginBottom: 8 }}>
         <Tag
           style={{
-            color: '#fff',
-            background: METHOD_COLORS[method.toUpperCase()] ?? '#8c8c8c',
+            color: methodColor(method),
+            background: 'color-mix(in srgb, currentColor 10%, transparent)',
             border: 'none',
             fontWeight: 700,
             fontSize: 11,
@@ -280,9 +275,9 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
           style={{
             padding: '10px 14px',
             borderRadius: 6,
-            background: 'rgba(255, 77, 79, 0.08)',
-            border: '1px solid rgba(255, 77, 79, 0.3)',
-            color: '#ff4d4f',
+            background: 'var(--error-subtle)',
+            border: '1px solid var(--error-border)',
+            color: 'var(--error)',
             fontSize: 13,
           }}
         >
@@ -311,8 +306,8 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
           >
             <Tag
               style={{
-                color: '#fff',
-                background: statusColor(response.status),
+                color: statusColor(response.status),
+                background: 'color-mix(in srgb, currentColor 10%, transparent)',
                 border: 'none',
                 fontWeight: 700,
                 marginInlineEnd: 0,

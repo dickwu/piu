@@ -22,13 +22,24 @@ export const metadata: Metadata = {
   description: 'API Management Application',
 };
 
+// Run before the first paint, including when loading the static Tauri export.
+const initialTheme = `(() => {
+  let mode;
+  try { mode = localStorage.getItem('piu-theme'); } catch {}
+  document.documentElement.dataset.theme = mode === 'dark' || mode === 'light'
+    ? mode : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+})();`;
+
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${jakarta.variable} ${jetbrains.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${jakarta.variable} ${jetbrains.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: initialTheme }} />
+      </head>
       <body>
         <Providers>{children}</Providers>
       </body>

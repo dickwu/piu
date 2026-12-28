@@ -2,9 +2,9 @@
 
 import { App, Modal, Button, Flex, Tag } from 'antd';
 import { CheckOutlined, ClockCircleOutlined } from '@ant-design/icons';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import type { HookArrayPickEvent } from '../types';
 
 const AUTO_CANCEL_SECONDS = 60;
@@ -40,53 +40,17 @@ export function ArrayPickerModal() {
   const [countdown, setCountdown] = useState(AUTO_CANCEL_SECONDS);
   const [submitting, setSubmitting] = useState(false);
 
-  const unlistenRef = useRef<UnlistenFn | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
   useEffect(() => {
-    const setup = async () => {
-      const unlisten = await listen<HookArrayPickEvent>('hook-array-pick', (e) => {
-        setEvent(e.payload);
-        setSelectedIndex(null);
-        setCountdown(AUTO_CANCEL_SECONDS);
-      });
-      unlistenRef.current = unlisten;
-    };
-    setup();
+    const unlisten = listen<HookArrayPickEvent>('hook-array-pick', (e) => {
+      setEvent(e.payload);
+      setSelectedIndex(null);
+      setCountdown(AUTO_CANCEL_SECONDS);
+    });
 
     return () => {
-      unlistenRef.current?.();
-      if (timerRef.current) clearInterval(timerRef.current);
+      void unlisten.then((dispose) => dispose());
     };
   }, []);
-
-  useEffect(() => {
-    if (!event) {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      return;
-    }
-
-    timerRef.current = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          handleCancel();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [event]);
 
   const handleCancel = useCallback(async () => {
     if (!event) return;
@@ -98,6 +62,20 @@ export function ArrayPickerModal() {
     setEvent(null);
     setSelectedIndex(null);
   }, [event]);
+
+  useEffect(() => {
+    if (!event) return;
+    let remaining = AUTO_CANCEL_SECONDS;
+    const timer = setInterval(() => {
+      remaining -= 1;
+      setCountdown(remaining);
+      if (remaining === 0) {
+        clearInterval(timer);
+        void handleCancel();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [event, handleCancel]);
 
   const handleSelect = useCallback(async () => {
     if (!event || selectedIndex === null) return;
@@ -169,11 +147,11 @@ export function ArrayPickerModal() {
                 padding: '10px 12px',
                 borderRadius: 6,
                 border: isSelected
-                  ? '1.5px solid var(--primary)'
+                  ? '1.5px solid var(--accent)'
                   : '1px solid var(--border)',
                 background: isSelected
-                  ? 'rgba(22, 119, 255, 0.06)'
-                  : 'var(--bg-container)',
+                  ? 'var(--accent-subtle)'
+                  : 'var(--bg-surface)',
                 cursor: 'pointer',
                 transition: 'border-color 0.15s, background 0.15s',
                 position: 'relative',
@@ -185,7 +163,7 @@ export function ArrayPickerModal() {
                     position: 'absolute',
                     top: 8,
                     right: 8,
-                    color: 'var(--primary)',
+                    color: 'var(--accent)',
                     fontSize: 14,
                   }}
                 />
@@ -194,8 +172,9 @@ export function ArrayPickerModal() {
               <Flex vertical gap={4}>
                 <Flex align="center" gap={6}>
                   <Tag
-                    color="blue"
                     style={{
+                      color: 'var(--accent)',
+                      background: 'var(--accent-subtle)',
                       fontSize: 10,
                       lineHeight: '16px',
                       padding: '0 4px',
@@ -210,7 +189,7 @@ export function ArrayPickerModal() {
                         fontFamily: 'var(--font-code)',
                         fontSize: 12,
                         fontWeight: 600,
-                        color: isSelected ? 'var(--primary)' : 'var(--text)',
+                        color: isSelected ? 'var(--accent)' : 'var(--text-primary)',
                       }}
                     >
                       {formatValue(extractedValue)}

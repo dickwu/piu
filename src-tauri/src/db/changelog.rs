@@ -39,6 +39,27 @@ pub async fn insert_changelog(
     diff: Option<&str>,
 ) -> DbResult<()> {
     let conn = get_connection()?.lock().await;
+    insert_changelog_on(
+        &conn,
+        entity_type,
+        entity_id,
+        entity_name,
+        version,
+        summary,
+        diff,
+    )
+    .await
+}
+
+pub(crate) async fn insert_changelog_on(
+    conn: &turso::Connection,
+    entity_type: &str,
+    entity_id: &str,
+    entity_name: &str,
+    version: i64,
+    summary: &str,
+    diff: Option<&str>,
+) -> DbResult<()> {
     let now = chrono::Utc::now().timestamp_millis();
 
     conn.execute(

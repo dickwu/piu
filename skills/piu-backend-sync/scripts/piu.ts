@@ -28,19 +28,20 @@ async function rpc(method: string, params?: unknown, id?: number) {
   if (params !== undefined) payload.params = params
   if (id !== undefined) payload.id = id
 
-  try {
-    const r = await fetch(MCP_URL, { method: "POST", headers, body: JSON.stringify(payload) })
-    sid ??= r.headers.get("Mcp-Session-Id")
-    const text = await r.text()
-    for (const line of text.split("\n")) {
-      if (line.startsWith("data: {")) return JSON.parse(line.slice(6))
-    }
-    return null
-  } catch (e) {
-    console.error(`Connection error: ${e instanceof Error ? e.message : e}`)
-    console.error("Is PIU running with the MCP server enabled?")
-    process.exit(1)
+  const r = await fetch(MCP_URL, { method: "POST", headers, body: JSON.stringify(payload) })
+  if (!r.ok) throw new Error(`MCP HTTP ${r.status}`)
+  sid ??= r.headers.get("Mcp-Session-Id")
+  const text = (await r.text()).trim()
+  if (id === undefined) return
+  const messages = text.startsWith("{") ? [text] : text.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trim())
+  for (const message of messages) {
+    if (!message.startsWith("{")) continue
+    const response = JSON.parse(message)
+    if (response.id !== id) continue
+    if (response.error) throw new Error(response.error.message ?? "MCP error")
+    return response
   }
+  throw new Error(`Missing MCP response for ${method}`)
 }
 
 async function init() {
@@ -60,6 +61,7 @@ async function init() {
 async function tool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
   if (!sid) await init()
   const r = await rpc("tools/call", { name, arguments: args }, ++seq)
+  if (r?.result?.isError) throw new Error(r.result.content?.[0]?.text ?? `Failed: ${name}`)
   if (r?.result) {
     for (const c of r.result.content ?? []) {
       if (c.type === "text" && c.text) {
@@ -67,8 +69,7 @@ async function tool(name: string, args: Record<string, unknown> = {}): Promise<u
       }
     }
   }
-  if (r?.error) console.error("MCP error:", r.error)
-  return r
+  throw new Error(`Missing tool result for ${name}`)
 }
 
 // ── Helpers ───────────────────────────────────────────────
@@ -293,28 +294,41 @@ const commands: Record<string, () => Promise<void>> = {
     await init()
     const data = (await tool("get_project_overview", { project_id: arg(1) })) as Record<string, unknown>
     if (!data || typeof data !== "object") { out(data); return }
-    const cols = (data.collection_tree ?? data.collections ?? []) as Array<Record<string, unknown>>
-    const results: Array<{ name: string; url: string; collection: string; status: string; ok: boolean }> = []
-    for (const col of cols) {
-      for (const req of (col.requests ?? []) as Array<Record<string, unknown>>) {
-        let config = req.parsed_config ?? req.config
-        if (typeof config === "string") try { config = JSON.parse(config) } catch { config = {} }
-        const cfg = (config ?? {}) as Record<string, unknown>
-        if (cfg.method !== "GET") continue
-        const reqId = String(req.id ?? "")
-        const name = String(req.name ?? "?")
-        const url = String(cfg.url ?? "")
-        try {
-          const resp = (await tool("execute_request", { request_id: reqId })) as Record<string, unknown>
-          const status = String(resp?.status ?? resp?.status_code ?? "?")
-          const n = parseInt(status)
-          results.push({ name, url, collection: String(col.name ?? "?"), status, ok: !isNaN(n) && n >= 200 && n < 400 })
-        } catch {
-          results.push({ name, url, collection: String(col.name ?? "?"), status: "error", ok: false })
+    type Row = Record<string, unknown>
+    const results: Array<{ name: string; collection: string; status: string; ok: boolean }> = []
+    const seen = new Set<string>()
+    async function visit(cols: Row[]) {
+      for (const col of cols) {
+        const requests = (col.requests ?? []) as Row[]
+        for (const req of requests.sort((a,b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0))) {
+          let config = req.parsed_config ?? req.config ?? req
+          if (typeof config === "string") config = JSON.parse(config)
+          if (String((config as Row).method).toUpperCase() !== "GET") continue
+          const request_id = String(req.id ?? "")
+          if (!request_id || seen.has(request_id)) continue
+          seen.add(request_id)
+          const name = String(req.name ?? request_id)
+          const collection = String(col.name ?? "Root")
+          console.error(`[${seen.size}] GET ${collection} / ${name}`)
+          try {
+            const resp = await tool("execute_request", { request_id }) as Row
+            const status = Number(resp.status ?? resp.status_code)
+            const warnings = (resp.request_context as Row)?.hook_warnings
+            if (Array.isArray(warnings) && warnings.length) console.error(warnings.join("\n"))
+            results.push({ name, collection, status: String(status), ok: status >= 200 && status < 400 && !(Array.isArray(warnings) && warnings.length) })
+          } catch (error) {
+            console.error(`${name}: ${error}`)
+            results.push({ name, collection, status: "error", ok: false })
+          }
         }
+        if (Array.isArray(col.children)) await visit(col.children)
       }
     }
+    const tree = data.collection_tree ?? data.collections
+    if (!Array.isArray(tree)) throw new Error("Missing collection tree")
+    await visit([{ requests: data.root_requests }, ...tree])
     const ok = results.filter((r) => r.ok).length
+    if (ok !== results.length) process.exitCode = 1
     console.log(`Verified ${results.length} GET requests:`)
     console.log(`  Passed: ${ok}`)
     console.log(`  Failed: ${results.length - ok}`)
@@ -353,27 +367,62 @@ const commands: Record<string, () => Promise<void>> = {
   },
 
   // ── Batch Commands (stdin) ──
+  "import-hyperf-scan": async () => {
+    const project_id = arg(1)
+    const scan_json = await Bun.stdin.text()
+    console.error("Importing Hyperf models and linking routes…")
+    out(await tool("import_hyperf_scan", { project_id, scan_json }))
+  },
+
   "batch-requests": async () => {
     const routes = (await readStdin()) as Array<Record<string, unknown>>
     await init()
-    let ok = 0
-    for (const route of routes) {
-      const config = {
-        method: route.method ?? "GET",
-        url: route.url ?? "",
-        headers: route.headers ?? [],
-        params: route.params ?? [],
-        body: route.body ?? { type: "json", content: "" },
-        auth: route.auth ?? { type: "none" },
-        description: route.description ?? "",
+    const known = new Map<string, Set<string>>()
+    const path = (url: string) => url.replace(/(?<!\{)\{([\w.-]+)\}(?!\})/g, "{{$1}}")
+    const key = (r: Record<string, unknown>) => JSON.stringify([r.name, String(r.method).toUpperCase(), path(String(r.url))])
+    let created = 0, skipped = 0, failed = 0
+    for (const [index, route] of routes.entries()) {
+      const label = `[${index + 1}/${routes.length}] ${route?.name ?? "?"}`
+      try {
+        const { collection_id, name, source_commit_id } = route
+        const raw = typeof route.config === "string" ? JSON.parse(route.config) : route.config
+        const input = { ...route, ...raw }
+        if (typeof collection_id !== "string" || !collection_id.trim() || typeof name !== "string" || !name.trim() || typeof input.url !== "string") {
+          throw new Error("Expected collection_id, name and URL path")
+        }
+        const config = {
+          ...raw,
+          method: String(input.method ?? "GET").trim().toUpperCase(),
+          url: path(input.url.trim()),
+          headers: input.headers ?? [], params: input.params ?? [],
+          body: input.body ?? { type: "json", content: "" },
+          auth: input.auth ?? { type: "none" }, description: input.description ?? "",
+          requestModelId: input.requestModelId, responseModelId: input.responseModelId,
+        }
+        let keys = known.get(collection_id)
+        if (!keys) {
+          const { requests } = await tool("list_requests", { collection_id }) as { requests: Record<string, unknown>[] }
+          keys = new Set(requests.map(key))
+          known.set(collection_id, keys)
+        }
+        const identity = key({ name, ...config })
+        if (keys.has(identity)) {
+          skipped++
+          console.error(`${label}: skipped existing request`)
+          continue
+        }
+        const result = await tool("create_request", { collection_id, name, source_commit_id, config: JSON.stringify(config) }) as { id?: string }
+        if (!result?.id) throw new Error("Missing created request ID")
+        keys.add(identity)
+        created++
+        console.error(`${label}: created`)
+      } catch (error) {
+        failed++
+        console.error(`${label}: ${error}`)
       }
-      const args: Record<string, unknown> = { collection_id: route.collection_id, name: route.name, config: JSON.stringify(config) }
-      if (route.source_commit_id) args.source_commit_id = route.source_commit_id
-      const r = await tool("create_request", args)
-      if (r) ok++
-      console.error(`  ${r ? "OK" : "FAIL"}: ${route.name ?? "?"}`)
     }
-    out({ total: routes.length, created: ok })
+    if (failed) process.exitCode = 1
+    out({ total: routes.length, created, skipped, failed })
   },
 
   "batch-collections": async () => {
@@ -434,6 +483,7 @@ Commands:
   Search:      search, search-entities, find-related, entity-detail, api-surface, summary
   Sync:        sync-status, changelog, diff-sync
   OpenAPI:     generate-spec, get-spec
+  Import:      import-hyperf-scan <project_id> < scan.json
   Batch:       batch-requests, batch-collections, batch-update-bodies, batch-models, batch-links
   Workflow:    tree, overview, verify
   Generic:     tool <name> '<json>'
@@ -448,4 +498,7 @@ if (!handler) {
   process.exit(1)
 }
 
-await handler()
+try { await handler() } catch (error) {
+  console.error(String(error))
+  process.exitCode = 1
+}

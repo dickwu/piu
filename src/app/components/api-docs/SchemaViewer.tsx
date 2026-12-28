@@ -1,5 +1,6 @@
 'use client';
 
+import { JSON_TYPE_COLORS } from '../shared/semanticColors';
 import { Tag, Flex } from 'antd';
 import { CaretRightOutlined, CaretDownOutlined } from '@ant-design/icons';
 import { useState, useMemo } from 'react';
@@ -45,16 +46,6 @@ function typeLabel(schema: SchemaObject): string {
     return `${itemType}[]`;
   }
   return schema.type ?? schema.$ref?.split('/').pop() ?? 'object';
-}
-
-function typeColor(schema: SchemaObject): string {
-  const t = schema.type ?? '';
-  if (t === 'string') return '#52c41a';
-  if (t === 'number' || t === 'integer') return '#1677ff';
-  if (t === 'boolean') return '#fa8c16';
-  if (t === 'array') return '#722ed1';
-  if (t === 'object') return '#8c8c8c';
-  return '#8c8c8c';
 }
 
 interface PropertyRowProps {
@@ -115,7 +106,7 @@ function PropertyRow({ name, schema, spec, isRequired, depth }: PropertyRowProps
             {name}
           </span>
           {isRequired && (
-            <span style={{ color: '#ff4d4f', fontSize: 11 }}>*</span>
+            <span style={{ color: 'var(--error)', fontSize: 11 }}>*</span>
           )}
           <Tag
             style={{
@@ -123,8 +114,8 @@ function PropertyRow({ name, schema, spec, isRequired, depth }: PropertyRowProps
               lineHeight: '16px',
               padding: '0 5px',
               marginInlineEnd: 0,
-              color: '#fff',
-              background: typeColor(resolved),
+              color: JSON_TYPE_COLORS[resolved.type ?? ''] ?? 'var(--text-secondary)',
+              background: 'color-mix(in srgb, currentColor 10%, transparent)',
               border: 'none',
             }}
           >

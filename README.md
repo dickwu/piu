@@ -33,9 +33,10 @@ Built with **Tauri 2.0** (Rust backend) + **React 19** + **Next.js** + **Ant Des
 - 🔍 **Frontend Sync Skill** — A Claude Code skill that scans a frontend repo for HTTP API calls and cross-references them against a PIU project to find mismatches, missing endpoints, and type contract violations
 - 🧠 **LLM Search & Knowledge Graph** — FTS5 full-text search across all entity types with BM25 ranking. Auto-generated natural-language descriptions make every entity self-describing. MCP tools: `search_entities`, `find_related_entities`, `get_entity_detail`, `get_api_surface`, `get_project_summary`
 - 🔗 **Entity Relations & Backlinks** — Pre-computed relationship graph with bidirectional traversal (Obsidian-style backlinks). Ask "what uses this model?" and get endpoints, collections, and inheritance chains in one call
-- 🕸️ **Interactive API Graph** — Sigma.js v3 WebGL graph visualization of project entities (collections, requests, models) and their relationships (7 edge types). Louvain community detection with URL-prefix clustering. Overview/focus cluster navigation, ForceAtlas2 force-directed layout, curved Bezier edges, selection highlighting, path tracing (Shift+click), blast radius analysis, pulse/ripple/glow animations, dark/light theme, and keyboard shortcuts
+- 🕸️ **Interactive API Graph** — Sigma.js v4 WebGL graph visualization of project entities (collections, requests, models) and their relationships (7 edge types). Louvain community detection with URL-prefix clustering. Overview/focus cluster navigation, ForceAtlas2 force-directed layout, curved Bezier edges, selection highlighting, path tracing (Shift+click), blast radius analysis, pulse/ripple/glow animations, dark/light theme, and keyboard shortcuts
 - 📄 **API Docs Try It** — In-app OpenAPI docs viewer with an editable Try It panel: edit Body, Params, Headers, and Auth directly in the docs pane, then execute the request and see the response inline
-- 🖊️ **Monaco JSON editor** — JSON body editing uses Monaco (VS Code's editor engine) in Raw mode with syntax highlighting and `vs-dark` theme; Form mode provides a structured field-by-field editor driven by the linked Data Model, with recursive object/array support and type badges
+- 🖊️ **Monaco JSON editor** — JSON body editing uses Monaco (VS Code's editor engine) in Raw mode with syntax highlighting that follows the app theme; Form mode provides a structured field-by-field editor driven by the linked Data Model, with recursive object/array support and type badges
+- 🎨 **Warm light & dark themes** — Warm-toned color palette across the whole app, with a Light / System / Dark switch in the status bar (defaults to the macOS appearance). The API graph follows the app theme and keeps its own theme toggle
 - 🤖 **MCP server auto-start** — The MCP server starts automatically on port 3333 at launch so Claude and other MCP clients connect without manual setup
 
 ## Tech Stack
@@ -48,7 +49,7 @@ Built with **Tauri 2.0** (Rust backend) + **React 19** + **Next.js** + **Ant Des
 | State | Zustand 5 |
 | UI | Ant Design 6 + Tailwind CSS 4 |
 | Editor | Monaco (VS Code engine) |
-| Graph | Sigma.js 3 + Graphology + ForceAtlas2 |
+| Graph | Sigma.js 4 + Graphology + ForceAtlas2 |
 | HTTP | reqwest 0.13 (Rust-side execution) |
 | Package manager | bun |
 
@@ -61,11 +62,7 @@ brew tap dickwu/tap
 brew install --cask piu
 ```
 
-The installer automatically removes the macOS quarantine flag. If you still see a "damaged app" warning:
-
-```bash
-sudo xattr -d com.apple.quarantine /Applications/Piu.app
-```
+macOS builds are signed with a Developer ID certificate and notarized by Apple, so the app opens normally without any quarantine workaround.
 
 ### Manual Download
 

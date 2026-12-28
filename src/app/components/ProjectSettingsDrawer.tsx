@@ -24,7 +24,7 @@ import {
   EyeOutlined,
   EyeInvisibleOutlined,
 } from '@ant-design/icons';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useId, useState, useEffect, useCallback, useMemo } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useEnvironmentStore } from '../stores/environmentStore';
 import { TARGET_LOCATIONS } from '../types';
@@ -50,15 +50,15 @@ interface ProjectSettingsDrawerProps {
 }
 
 const TARGET_LOCATION_COLORS: Record<string, string> = {
-  header: 'blue',
-  'url-param': 'cyan',
-  'url-path': 'geekblue',
-  body: 'green',
-  'auth-bearer': 'orange',
-  'auth-basic-user': 'gold',
-  'auth-basic-pass': 'gold',
-  'auth-apikey-name': 'volcano',
-  'auth-apikey-value': 'volcano',
+  header: 'var(--info)',
+  'url-param': 'var(--method-head)',
+  'url-path': 'var(--method-patch)',
+  body: 'var(--success)',
+  'auth-bearer': 'var(--accent)',
+  'auth-basic-user': 'var(--warning)',
+  'auth-basic-pass': 'var(--warning)',
+  'auth-apikey-name': 'var(--method-options)',
+  'auth-apikey-value': 'var(--method-options)',
 };
 
 function formatExpiry(expiresAt: number | null): {
@@ -68,8 +68,8 @@ function formatExpiry(expiresAt: number | null): {
   if (!expiresAt) return { text: 'never', color: undefined };
   const now = Date.now() / 1000;
   const diff = expiresAt - now;
-  if (diff <= 0) return { text: 'expired', color: '#ff4d4f' };
-  if (diff < 3600) return { text: `${Math.ceil(diff / 60)}m left`, color: '#fa8c16' };
+  if (diff <= 0) return { text: 'expired', color: 'var(--error)' };
+  if (diff < 3600) return { text: `${Math.ceil(diff / 60)}m left`, color: 'var(--warning)' };
   if (diff < 86400) return { text: `${Math.ceil(diff / 3600)}h left`, color: undefined };
   return { text: `${Math.ceil(diff / 86400)}d left`, color: undefined };
 }
@@ -96,6 +96,7 @@ export function ProjectSettingsDrawer({
 
   const project = projects.find((p) => p.id === projectId);
 
+  const formId = useId();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [newEnvName, setNewEnvName] = useState('');
@@ -144,7 +145,7 @@ export function ProjectSettingsDrawer({
         description: description.trim() || null,
       });
       message.success('Project saved');
-    } catch (error) {
+    } catch {
       message.error('Failed to save project');
     }
   }, [projectId, name, description, updateProject, message]);
@@ -154,7 +155,7 @@ export function ProjectSettingsDrawer({
     try {
       await createEnvironment(newEnvName.trim(), projectId ?? undefined);
       setNewEnvName('');
-    } catch (error) {
+    } catch {
       message.error('Failed to create environment');
     }
   }, [newEnvName, projectId, createEnvironment, hasEnvironmentName, message]);
@@ -172,7 +173,7 @@ export function ProjectSettingsDrawer({
       await updateEnvironment(editEnvId, { name: editEnvName.trim() });
       setShowRenameModal(false);
       setEditEnvId(null);
-    } catch (error) {
+    } catch {
       message.error('Failed to rename environment');
     }
   }, [editEnvId, editEnvName, hasEnvironmentName, updateEnvironment, message]);
@@ -191,7 +192,7 @@ export function ProjectSettingsDrawer({
             if (varEditorEnvId === envId) {
               setVarEditorEnvId(null);
             }
-          } catch (error) {
+          } catch {
             message.error('Failed to delete environment');
           }
         },
@@ -223,7 +224,7 @@ export function ProjectSettingsDrawer({
         setVarEditorEnvId(envId);
         setActiveVarTab('variables');
         setVisibleValues(new Set());
-      } catch (error) {
+      } catch {
         message.error('Failed to load variables');
       }
     },
@@ -243,7 +244,7 @@ export function ProjectSettingsDrawer({
       await setVariables(varEditorEnvId, editingVars);
       setVarEditorEnvId(null);
       message.success('Variables saved');
-    } catch (error) {
+    } catch {
       message.error('Failed to save variables');
     }
   }, [varEditorEnvId, editingHost, editingVars, environments, updateEnvironment, setVariables, message]);
@@ -311,8 +312,11 @@ export function ProjectSettingsDrawer({
         value: t.value,
         label: (
           <Tag
-            color={TARGET_LOCATION_COLORS[t.value] ?? 'default'}
-            style={{ fontSize: 10, margin: 0, lineHeight: '16px', padding: '0 4px' }}
+            style={{
+              color: TARGET_LOCATION_COLORS[t.value] ?? 'var(--text-secondary)',
+              background: 'color-mix(in srgb, currentColor 10%, transparent)',
+              fontSize: 10, margin: 0, lineHeight: '16px', padding: '0 4px',
+            }}
           >
             {t.label}
           </Tag>
@@ -471,12 +475,14 @@ export function ProjectSettingsDrawer({
           {/* General */}
           <div>
             <label
+              htmlFor={`${formId}-project-name`}
               className="mb-1 block text-xs font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
             >
               Project Name
             </label>
             <Input
+              id={`${formId}-project-name`}
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={100}
@@ -485,12 +491,14 @@ export function ProjectSettingsDrawer({
 
           <div>
             <label
+              htmlFor={`${formId}-description`}
               className="mb-1 block text-xs font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
             >
               Description
             </label>
             <Input.TextArea
+              id={`${formId}-description`}
               placeholder="Describe this project..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -501,12 +509,12 @@ export function ProjectSettingsDrawer({
 
           {/* Environments */}
           <div>
-            <label
+            <span
               className="mb-2 block text-xs font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
             >
               Environments
-            </label>
+            </span>
 
             <Space.Compact size="small" style={{ width: '100%', marginBottom: 12 }}>
               <Input
@@ -620,12 +628,14 @@ export function ProjectSettingsDrawer({
       >
         <div className="mb-3">
           <label
+            htmlFor={`${formId}-host-base-url`}
             className="mb-1 block text-xs font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
           >
             Host (base URL)
           </label>
           <Input
+            id={`${formId}-host-base-url`}
             size="small"
             className="input-mono"
             placeholder="https://api.example.com"

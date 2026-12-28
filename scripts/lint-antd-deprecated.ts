@@ -6,6 +6,8 @@
  * Usage: bun run scripts/lint-antd-deprecated.ts
  */
 
+import { API } from 'typescript/async';
+import { isJsxAttribute, isJsxOpeningElement, isJsxSelfClosingElement, type Node } from 'typescript/ast';
 import { readdir, readFile } from 'fs/promises';
 import { join, relative } from 'path';
 
@@ -43,7 +45,7 @@ async function extractDeprecations(): Promise<DeprecationRule[]> {
   const seen = new Set<string>();
 
   const addRule = (deprecated: string, replacement: string, component: string) => {
-    const key = `${deprecated}:${replacement}`;
+    const key = `${component}:${deprecated}`;
     if (seen.has(key)) return;
     seen.add(key);
     rules.push({ deprecated, replacement, component });
@@ -94,68 +96,38 @@ async function extractDeprecations(): Promise<DeprecationRule[]> {
 
 // ─── Phase 2: Scan project source files ───────────────────────────────────
 
-// Props too generic to lint without AST-level component context.
-// These are common prop names shared by many non-antd components (e.g. <Button type="primary">).
-const AMBIGUOUS_PROPS = new Set([
-  'type', 'width', 'height', 'direction', 'message', 'title', 'description',
-  'children', 'mode', 'pending', 'pendingDot', 'operations', 'split',
-  'routes', 'tip', 'visible', 'onVisibleChange', 'bordered', 'onSelect',
-  'dataSource', // Table/List dataSource is valid; only AutoComplete is deprecated
-]);
-
 async function scanProject(rules: DeprecationRule[]): Promise<number> {
-  // Group rules by deprecated prop name (some props appear in multiple components)
-  const rulesByProp = new Map<string, DeprecationRule[]>();
-  for (const rule of rules) {
-    // Skip dotted paths (e.g. "items.label") and component-level deprecations (e.g. "BackTop")
-    const propName = rule.deprecated.includes('.') ? null : rule.deprecated;
-    if (!propName) continue;
-    // Skip ambiguous prop names that need AST context
-    if (AMBIGUOUS_PROPS.has(propName)) continue;
-    const existing = rulesByProp.get(propName) ?? [];
-    existing.push(rule);
-    rulesByProp.set(propName, existing);
-  }
-
-  // Build regex patterns
-  const patterns: Array<{ regex: RegExp; propName: string; rules: DeprecationRule[] }> = [];
-  for (const [propName, propRules] of rulesByProp) {
-    patterns.push({
-      regex: new RegExp(`\\b${escapeRegex(propName)}\\s*=`, 'g'),
-      propName,
-      rules: propRules,
-    });
-  }
-
-  const isDeclaration = (line: string) => /^\s*(const|let|var|type|interface|import|export)\s/.test(line);
-  const isComment = (line: string) => /^\s*(\/\/|\/?\*|\*)/.test(line);
-
+  const byProp = new Map(rules.map(rule => [`${rule.component}:${rule.deprecated}`, rule]));
+  await using api = new API();
   let totalWarnings = 0;
   let filesWithWarnings = 0;
 
-  for await (const file of walkFiles(SRC, /\.(tsx?|jsx?)$/)) {
+  for await (const file of walkFiles(SRC, /\.[jt]sx$/)) {
     const src = await readFile(file, 'utf8');
-    const lines = src.split('\n');
+    await using parsed = await api.createSourceFile(file, src);
+    const { sourceFile } = parsed;
     const relPath = relative(SRC, file);
     const fileWarnings: string[] = [];
 
-    for (const { regex, propName, rules: propRules } of patterns) {
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (isDeclaration(line) || isComment(line)) continue;
-        regex.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = regex.exec(line)) !== null) {
-          const col = match.index + 1;
-          const components = [...new Set(propRules.map((r) => r.component))].join('/');
-          const replacement = propRules[0].replacement;
+    function visit(node: Node): void {
+      if (isJsxOpeningElement(node) || isJsxSelfClosingElement(node)) {
+        const component = node.tagName.getText(sourceFile);
+        for (const attr of node.attributes.properties) {
+          if (!isJsxAttribute(attr)) continue;
+          const prop = attr.name.getText(sourceFile);
+          const rule = byProp.get(`${component}:${prop}`);
+          if (!rule) continue;
+
+          const { line, character } = sourceFile.getLineAndCharacterOfPosition(attr.getStart(sourceFile));
           fileWarnings.push(
-            `  ${dim(`${i + 1}:${col}`)}  ${warn('warn')}  ${bold(propName)} → ${green(replacement)}${dim(` [${components}]`)}`
+            `  ${dim(`${line + 1}:${character + 1}`)}  ${warn('warn')}  ${bold(prop)} → ${green(rule.replacement)}${dim(` [${component}]`)}`
           );
           totalWarnings++;
         }
       }
+      node.forEachChild(visit);
     }
+    visit(sourceFile);
 
     if (fileWarnings.length > 0) {
       filesWithWarnings++;
@@ -171,10 +143,6 @@ async function scanProject(rules: DeprecationRule[]): Promise<number> {
   );
 
   return totalWarnings;
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────────

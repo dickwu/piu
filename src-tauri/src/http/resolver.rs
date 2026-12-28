@@ -30,7 +30,13 @@ pub fn resolve_and_inject(config: &mut RequestConfig, variables: &[EnvVariable],
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
     for var in &candidates {
-        let dedup_key = (var.target_location.clone(), var.key.clone());
+        let key = match var.target_location.as_str() {
+            "header" => var.key.to_ascii_lowercase(),
+            // Each auth field has a single destination regardless of variable name.
+            location if location.starts_with("auth-") => String::new(),
+            _ => var.key.clone(),
+        };
+        let dedup_key = (var.target_location.clone(), key);
         if seen.contains(&dedup_key) {
             continue;
         }
@@ -332,7 +338,7 @@ mod tests {
         let vars = vec![
             make_variable(VariableOverrides {
                 id: Some("low"),
-                key: Some("Authorization"),
+                key: Some("authorization"),
                 value: Some("Bearer low-priority"),
                 target_location: Some("header"),
                 priority: Some(1),

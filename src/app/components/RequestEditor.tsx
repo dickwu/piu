@@ -1,5 +1,6 @@
 'use client';
 
+import { methodColor } from './shared/semanticColors';
 import { Select, Input, Button, Tabs, Space, App } from 'antd';
 import { SendOutlined, SaveOutlined, ApiOutlined } from '@ant-design/icons';
 import { useCallback, useState, useMemo } from 'react';
@@ -30,16 +31,6 @@ function extractPathFromUrl(input: string): string {
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
 
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#34d399',
-  POST: '#fbbf24',
-  PUT: '#60a5fa',
-  DELETE: '#f87171',
-  PATCH: '#c084fc',
-  HEAD: '#22d3ee',
-  OPTIONS: '#a78bfa',
-};
-
 export function RequestEditor() {
   const { message } = App.useApp();
   const { activeRequestId, config, activeTab, isDirty, updateConfig, setActiveTab } =
@@ -47,7 +38,7 @@ export function RequestEditor() {
   const updateRequest = useCollectionStore((s) => s.updateRequest);
   const collections = useCollectionStore((s) => s.collections);
   const requests = useCollectionStore((s) => s.requests);
-  const { executeRequest, loading } = useResponseStore();
+  const { executeRequest, cancelRequest, loading, requestId } = useResponseStore();
   const resetDirty = useRequestEditorStore((s) => s.resetDirty);
   const activeEnvironment = useEnvironmentStore((s) => s.activeEnvironment);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -71,11 +62,11 @@ export function RequestEditor() {
     await updateRequest(activeRequestId, {
       config: JSON.stringify(config),
     });
-    resetDirty();
+    if (useRequestEditorStore.getState().config === config) resetDirty();
   }, [activeRequestId, config, updateRequest, resetDirty]);
 
   const handleSend = useCallback(async () => {
-    if (!activeRequestId) return;
+    if (!activeRequestId || useResponseStore.getState().loading) return;
 
     // Validate: environment host must be set for the Rust backend to build a full URL
     const env = useEnvironmentStore.getState().activeEnvironment;
@@ -101,10 +92,17 @@ export function RequestEditor() {
 
     // Save first if dirty
     if (isDirty) {
-      await handleSave();
+      try {
+        await handleSave();
+      } catch (error) {
+        message.error(`Could not save request: ${error}`);
+        return;
+      }
     }
 
     // Rust handles everything: collection context, environment, variable interpolation
+    const current = useRequestEditorStore.getState();
+    if (current.activeRequestId !== activeRequestId || current.config !== config) return;
     await executeRequest(activeRequestId);
   }, [activeRequestId, config, isDirty, handleSave, executeRequest, message]);
 
@@ -156,7 +154,7 @@ export function RequestEditor() {
             label: (
               <span
                 style={{
-                  color: METHOD_COLORS[m],
+                  color: methodColor(m),
                   fontFamily: 'var(--font-code)',
                   fontWeight: 700,
                   fontSize: 12,
@@ -207,16 +205,23 @@ export function RequestEditor() {
               Save
             </Button>
           )}
-          <Button
-            type="primary"
-            className="btn-glow"
-            icon={<SendOutlined />}
-            onClick={handleSend}
-            loading={loading}
-            style={{ fontWeight: 600 }}
-          >
-            Send
-          </Button>
+          {loading && requestId === activeRequestId ? (
+            <Button danger onClick={() => cancelRequest().catch((err) => message.error(String(err)))}>
+              Cancel
+            </Button>
+          ) : (
+            <Button
+              type="primary"
+              className="btn-glow"
+              icon={<SendOutlined />}
+              onClick={handleSend}
+              disabled={loading}
+              title={loading ? 'Another request is running' : undefined}
+              style={{ fontWeight: 600 }}
+            >
+              Send
+            </Button>
+          )}
         </Space.Compact>
       </div>
 

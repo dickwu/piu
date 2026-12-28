@@ -11,10 +11,10 @@ interface ProjectHistoryModalProps {
 }
 
 const TYPE_COLORS: Record<string, string> = {
-  project: '#f97316',
-  collection: '#60a5fa',
-  request: '#34d399',
-  environment: '#c084fc',
+  project: 'var(--accent)',
+  collection: 'var(--info)',
+  request: 'var(--success)',
+  environment: 'var(--method-patch)',
 };
 
 const ACTION_ICONS: Record<string, string> = {
@@ -84,7 +84,7 @@ export function ProjectHistoryModal({ open, onClose }: ProjectHistoryModalProps)
       entries.map((entry, index) => {
         const actionVerb = getActionVerb(entry.summary);
         const actionIcon = ACTION_ICONS[actionVerb] ?? '•';
-        const typeColor = TYPE_COLORS[entry.entity_type] ?? 'gray';
+        const typeColor = TYPE_COLORS[entry.entity_type] ?? 'var(--text-secondary)';
 
         return {
           key: entry.id,
@@ -108,8 +108,9 @@ export function ProjectHistoryModal({ open, onClose }: ProjectHistoryModalProps)
             >
               <Flex align="center" gap={6} wrap>
                 <Tag
-                  color={typeColor}
                   style={{
+                    color: typeColor,
+                    background: 'color-mix(in srgb, currentColor 10%, transparent)',
                     fontFamily: 'var(--font-code)',
                     fontSize: 10,
                     fontWeight: 600,

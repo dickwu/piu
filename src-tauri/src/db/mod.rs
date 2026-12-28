@@ -102,6 +102,9 @@ async fn run_migrations(conn: &Connection) -> DbResult<()> {
         "ALTER TABLE env_variables ADD COLUMN target_location TEXT NOT NULL DEFAULT 'url-path'",
         "ALTER TABLE env_variables ADD COLUMN expires_at INTEGER",
         "ALTER TABLE env_variables ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+        // Migration: data_models scanner import columns
+        "ALTER TABLE data_models ADD COLUMN scan_key TEXT DEFAULT NULL",
+        "ALTER TABLE data_models ADD COLUMN scan_metadata TEXT DEFAULT NULL",
     ];
     for sql in &alter_migrations {
         if let Err(e) = conn.execute(sql, ()).await {
@@ -116,6 +119,7 @@ async fn run_migrations(conn: &Connection) -> DbResult<()> {
     let index_migrations = [
         "CREATE INDEX IF NOT EXISTS idx_collections_project ON collections(project_id)",
         "CREATE INDEX IF NOT EXISTS idx_environments_project ON environments(project_id)",
+        "CREATE INDEX IF NOT EXISTS idx_data_models_scan_key ON data_models(scan_key)",
     ];
     for sql in &index_migrations {
         conn.execute(sql, ()).await?;

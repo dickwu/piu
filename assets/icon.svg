@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Piu</title>
+  <defs>
+    <path id="tile" d="M512 100 C704 100 800 100 862 162 S924 320 924 512 924 800 862 862 704 924 512 924 224 924 162 862 100 704 100 512 100 224 162 162 320 100 512 100Z"/>
+    <linearGradient id="indigo" x1="0.25" y1="0" x2=".7" y2="1">
+      <stop stop-color="#ff7045"/>
+      <stop offset=".49" stop-color="#e83b21"/>
+      <stop offset="1" stop-color="#851e15"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0" cy=".35" r=".92">
+      <stop stop-color="#ffb443"/>
+      <stop offset="1" stop-color="#ff681e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff3d9" stop-opacity=".55"/>
+      <stop offset=".35" stop-color="#fff3d9" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#4b0b04" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x1=".5" y1=".25" x2=".6" y2="1">
+      <stop stop-color="#fffef7"/>
+      <stop offset="1" stop-color="#ffeaca"/>
+    </linearGradient>
+    <linearGradient id="signal" x1=".3" y1="0" x2=".6" y2="1">
+      <stop stop-color="#ffef59"/>
+      <stop offset="1" stop-color="#ffb300"/>
+    </linearGradient>
+    <filter id="depth" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <radialGradient id="contact">
+      <stop offset=".55" stop-color="#631600" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#631600" stop-opacity="0"/>
+    </radialGradient>
+    <path id="route" d="M340 724 L385 402 Q396 310 489 310 H568 A144 144 0 0 1 568 598 H546"/>
+  </defs>
+  <use href="#tile" fill="url(#indigo)"/>
+  <use href="#tile" fill="url(#light)"/>
+  <use href="#tile" transform="translate(3 3) scale(.99414)" fill="none" stroke="url(#rim)" stroke-width="5"/>
+  <g fill="none" stroke-width="112" stroke-linecap="round">
+    <g filter="url(#depth)" transform="translate(0 19)" opacity=".45">
+      <use href="#route" stroke="#540e04"/>
+      <circle cx="546" cy="598" r="80" fill="#540e04"/>
+    </g>
+    <use href="#route" stroke="url(#porcelain)"/>
+  </g>
+  <circle cx="555" cy="609" r="108" fill="url(#contact)"/>
+  <circle cx="546" cy="598" r="80" fill="url(#signal)"/>
+  <circle cx="546" cy="598" r="78" fill="none" stroke="url(#rim)" stroke-width="3" opacity=".52"/>
+</svg>

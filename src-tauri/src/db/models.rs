@@ -15,6 +15,8 @@ pub struct DataModel {
     pub updated_at: i64,
     pub parent_model_id: Option<String>,
     pub mixin_model_ids: String, // JSON array, default "[]"
+    pub scan_key: Option<String>,
+    pub scan_metadata: Option<String>, // JSON: { source_class, source_description }
 }
 
 pub fn get_table_sql() -> &'static str {
@@ -90,6 +92,7 @@ pub async fn validate_model_refs(project_id: &str, fields_json: &str) -> DbResul
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_model(
     id: &str,
     project_id: &str,
@@ -98,6 +101,8 @@ pub async fn create_model(
     fields: Option<&str>,
     parent_model_id: Option<&str>,
     mixin_model_ids: Option<&str>,
+    scan_key: Option<&str>,
+    scan_metadata: Option<&str>,
 ) -> DbResult<DataModel> {
     let conn = get_connection()?.lock().await;
     let now = chrono::Utc::now().timestamp_millis();
@@ -105,9 +110,9 @@ pub async fn create_model(
     let mixin_str = mixin_model_ids.unwrap_or("[]").to_string();
 
     conn.execute(
-        "INSERT INTO data_models (id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids)
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, 1, ?6, ?6, ?7, ?8)",
-        turso::params![id, project_id, name, description, fields_str.clone(), now, parent_model_id, mixin_str.clone()],
+        "INSERT INTO data_models (id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids, scan_key, scan_metadata)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 1, ?6, ?6, ?7, ?8, ?9, ?10)",
+        turso::params![id, project_id, name, description, fields_str.clone(), now, parent_model_id, mixin_str.clone(), scan_key, scan_metadata],
     )
     .await?;
 
@@ -126,6 +131,8 @@ pub async fn create_model(
         updated_at: now,
         parent_model_id: parent_model_id.map(str::to_string),
         mixin_model_ids: mixin_str,
+        scan_key: scan_key.map(str::to_string),
+        scan_metadata: scan_metadata.map(str::to_string),
     })
 }
 
@@ -142,7 +149,7 @@ pub async fn update_model(
 
     let mut rows = conn
         .query(
-            "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids FROM data_models WHERE id = ?1",
+            "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids, scan_key, scan_metadata FROM data_models WHERE id = ?1",
             turso::params![id],
         )
         .await?;
@@ -161,6 +168,8 @@ pub async fn update_model(
     let created_at: i64 = row.get(7)?;
     let old_parent_model_id: Option<String> = row.get(9)?;
     let old_mixin_model_ids: String = row.get(10)?;
+    let old_scan_key: Option<String> = row.get(11)?;
+    let old_scan_metadata: Option<String> = row.get(12)?;
     drop(rows);
 
     let new_name = name.unwrap_or(&old_name);
@@ -244,6 +253,8 @@ pub async fn update_model(
         updated_at: now,
         parent_model_id: new_parent_model_id,
         mixin_model_ids: new_mixin_model_ids,
+        scan_key: old_scan_key,
+        scan_metadata: old_scan_metadata,
     })
 }
 
@@ -560,7 +571,7 @@ pub async fn get_model(id: &str) -> DbResult<Option<DataModel>> {
     let conn = get_connection()?.lock().await;
     let mut rows = conn
         .query(
-            "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids FROM data_models WHERE id = ?1",
+            "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids, scan_key, scan_metadata FROM data_models WHERE id = ?1",
             turso::params![id],
         )
         .await?;
@@ -578,6 +589,8 @@ pub async fn get_model(id: &str) -> DbResult<Option<DataModel>> {
             updated_at: row.get(8)?,
             parent_model_id: row.get(9)?,
             mixin_model_ids: row.get(10)?,
+            scan_key: row.get(11)?,
+            scan_metadata: row.get(12)?,
         }))
     } else {
         Ok(None)
@@ -586,9 +599,16 @@ pub async fn get_model(id: &str) -> DbResult<Option<DataModel>> {
 
 pub async fn list_models(project_id: &str) -> DbResult<Vec<DataModel>> {
     let conn = get_connection()?.lock().await;
+    list_models_on(&conn, project_id).await
+}
+
+pub(crate) async fn list_models_on(
+    conn: &turso::Connection,
+    project_id: &str,
+) -> DbResult<Vec<DataModel>> {
     let mut rows = conn
         .query(
-            "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids FROM data_models WHERE project_id = ?1 ORDER BY sort_order, name",
+            "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids, scan_key, scan_metadata FROM data_models WHERE project_id = ?1 ORDER BY sort_order, name",
             turso::params![project_id],
         )
         .await?;
@@ -607,6 +627,8 @@ pub async fn list_models(project_id: &str) -> DbResult<Vec<DataModel>> {
             updated_at: row.get(8)?,
             parent_model_id: row.get(9)?,
             mixin_model_ids: row.get(10)?,
+            scan_key: row.get(11)?,
+            scan_metadata: row.get(12)?,
         });
     }
 

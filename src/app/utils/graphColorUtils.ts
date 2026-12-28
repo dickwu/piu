@@ -1,3 +1,5 @@
+import { DARK_THEME, LIGHT_THEME } from './graphThemeConfig';
+
 // Color utility helpers for graph animation and highlighting
 // Ported from GitNexus useSigma.ts
 
@@ -24,8 +26,8 @@ function rgbToHex(r: number, g: number, b: number): string {
   );
 }
 
-const DARK_BG = { r: 17, g: 19, b: 32 }; // #111320
-const LIGHT_BG = { r: 243, g: 244, b: 246 }; // #f3f4f6
+const DARK_BG = hexToRgb(DARK_THEME.background);
+const LIGHT_BG = hexToRgb(LIGHT_THEME.background);
 
 /**
  * Mix a color toward the background color.

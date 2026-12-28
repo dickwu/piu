@@ -1,10 +1,12 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Button, Tooltip, App } from 'antd';
+import { Button, Tooltip, App, ConfigProvider } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 
+import { getAppTheme } from '../utils/appTheme';
+import { useGraphStore } from '../stores/graphStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useModelStore } from '../stores/modelStore';
 import { useCollectionStore } from '../stores/collectionStore';
@@ -20,6 +22,8 @@ const GraphCanvas = dynamic(() => import('./graph/GraphCanvas'), {
 export function GraphCenterPanel() {
   const { message, modal } = App.useApp();
 
+  const graphTheme = useGraphStore(s => s.graphTheme);
+  const theme = useMemo(() => getAppTheme(graphTheme), [graphTheme]);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const deleteModel = useModelStore((s) => s.deleteModel);
 
@@ -97,32 +101,34 @@ export function GraphCenterPanel() {
 
   return (
     <>
-      <div style={{ position: 'relative', width: '100%', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-        <GraphCanvas
-          projectId={activeProjectId}
-          refreshKey={refreshKey}
-          onEditModel={openEdit}
-          onDeleteModel={handleDeleteModel}
-          onOpenRequest={handleOpenRequest}
-        />
-
-        <Tooltip title="Add Model" placement="left">
-          <Button
-            type="primary"
-            shape="circle"
-            icon={<PlusOutlined />}
-            disabled={!activeProjectId}
-            onClick={openCreate}
-            style={{
-              position: 'absolute',
-              top: 16,
-              right: 16,
-              zIndex: 10,
-              boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
-            }}
+      <ConfigProvider theme={theme}>
+        <div data-theme={graphTheme} style={{ color: 'var(--text-primary)', position: 'relative', width: '100%', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <GraphCanvas
+            projectId={activeProjectId}
+            refreshKey={refreshKey}
+            onEditModel={openEdit}
+            onDeleteModel={handleDeleteModel}
+            onOpenRequest={handleOpenRequest}
           />
-        </Tooltip>
-      </div>
+
+          <Tooltip title="Add Model" placement="left">
+            <Button
+              type="primary"
+              shape="circle"
+              icon={<PlusOutlined />}
+              disabled={!activeProjectId}
+              onClick={openCreate}
+              style={{
+                position: 'absolute',
+                top: 16,
+                right: 16,
+                zIndex: 10,
+                boxShadow: '0 2px 8px var(--shadow-popup)',
+              }}
+            />
+          </Tooltip>
+        </div>
+      </ConfigProvider>
 
       <ModelFieldEditor
         open={editorOpen}

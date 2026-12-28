@@ -82,6 +82,8 @@ pub async fn create_model(input: CreateModelInput) -> Result<db::DataModel, Stri
         input.fields.as_deref(),
         input.parent_model_id.as_deref(),
         input.mixin_model_ids.as_deref(),
+        None,
+        None,
     )
     .await
     .map_err(|e| e.to_string())?;

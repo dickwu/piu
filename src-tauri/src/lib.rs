@@ -146,6 +146,7 @@ pub fn run() {
             // HTTP execution
             commands::execute_request,
             commands::execute_request_by_id,
+            commands::cancel_request,
             // Environment commands
             commands::create_environment,
             commands::update_environment,
@@ -190,6 +191,8 @@ pub fn run() {
             // OpenAPI commands
             commands::generate_openapi_spec,
             commands::get_openapi_spec,
+            // Scan import commands
+            commands::scan_commands::import_hyperf_scan,
             // Search & discovery commands
             commands::search_commands::search_entities,
             commands::search_commands::find_related_entities,

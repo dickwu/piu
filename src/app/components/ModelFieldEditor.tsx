@@ -10,7 +10,7 @@ import {
   App,
 } from 'antd';
 import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useId, useState, useEffect, useCallback, useMemo } from 'react';
 import { useModelStore } from '../stores/modelStore';
 import { useProjectStore } from '../stores/projectStore';
 import type { DataModel, ModelField, FieldType } from '../types';
@@ -71,6 +71,7 @@ export function ModelFieldEditor({ open, model, onClose }: ModelFieldEditorProps
 
   const isEditMode = model !== null;
 
+  const formId = useId();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [fields, setFields] = useState<ModelField[]>([]);
@@ -246,8 +247,9 @@ export function ModelFieldEditor({ open, model, onClose }: ModelFieldEditorProps
       <Flex vertical gap={16} style={{ padding: '8px 0' }}>
         {/* Name */}
         <div>
-          <label style={labelStyle}>Name</label>
+          <label htmlFor={`${formId}-name`} style={labelStyle}>Name</label>
           <Input
+            id={`${formId}-name`}
             placeholder="UserProfile"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -258,8 +260,9 @@ export function ModelFieldEditor({ open, model, onClose }: ModelFieldEditorProps
 
         {/* Description */}
         <div>
-          <label style={labelStyle}>Description</label>
+          <label htmlFor={`${formId}-description`} style={labelStyle}>Description</label>
           <Input.TextArea
+            id={`${formId}-description`}
             placeholder="Describe this model..."
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -339,9 +342,9 @@ export function ModelFieldEditor({ open, model, onClose }: ModelFieldEditorProps
 
         {/* Fields section */}
         <div>
-          <label style={labelStyle}>
+          <span style={labelStyle}>
             Fields ({fields.length})
-          </label>
+          </span>
 
           {fields.length > 0 && (
             <div

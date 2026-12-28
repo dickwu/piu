@@ -10,7 +10,7 @@ type InflightMap = Mutex<HashMap<(String, String), Arc<Notify>>>;
 /// Keyed by `(environment_id, variable_id)`. When a variable is expired and
 /// multiple concurrent requests need it refreshed, the first caller "owns"
 /// the refresh (gets `None` back from `try_start_refresh`) while subsequent
-/// callers receive the `Arc<Notify>` to await.
+/// callers receive a registered notification to await.
 static INFLIGHT: std::sync::OnceLock<InflightMap> = std::sync::OnceLock::new();
 
 fn get_inflight() -> &'static InflightMap {
@@ -24,7 +24,7 @@ fn get_inflight() -> &'static InflightMap {
 /// `complete_refresh` when done.
 ///
 /// Returns `Some(notify)` if another caller is already refreshing this
-/// variable. The caller should `notify.notified().await` and then re-read
+/// variable. The caller should `notify.await` and then re-read
 /// the variable from the database.
 ///
 /// # Usage
@@ -33,7 +33,7 @@ fn get_inflight() -> &'static InflightMap {
 /// match refresh::try_start_refresh(&env_id, &var.id).await {
 ///     Some(notify) => {
 ///         // Another request is already refreshing -- wait
-///         notify.notified().await;
+///         notify.await;
 ///         // Re-read the variable from DB (it's now refreshed)
 ///     }
 ///     None => {
@@ -43,12 +43,16 @@ fn get_inflight() -> &'static InflightMap {
 ///     }
 /// }
 /// ```
-pub async fn try_start_refresh(env_id: &str, var_id: &str) -> Option<Arc<Notify>> {
+pub async fn try_start_refresh(
+    env_id: &str,
+    var_id: &str,
+) -> Option<tokio::sync::futures::OwnedNotified> {
     let mut map = get_inflight().lock().await;
     let key = (env_id.to_string(), var_id.to_string());
 
     if let Some(existing) = map.get(&key) {
-        return Some(Arc::clone(existing));
+        // Register before releasing the lock. Completion may happen before the waiter is polled.
+        return Some(Arc::clone(existing).notified_owned());
     }
 
     map.insert(key, Arc::new(Notify::new()));
@@ -135,13 +139,16 @@ mod tests {
         let notify = try_start_refresh("env-5", "var-5").await.unwrap();
         let counter_clone = Arc::clone(&counter);
         let handle = tokio::spawn(async move {
-            notify.notified().await;
+            notify.await;
             counter_clone.fetch_add(1, Ordering::SeqCst);
         });
 
         // Complete the refresh -- waiter should wake
         complete_refresh("env-5", "var-5").await;
-        handle.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
             counter.load(Ordering::SeqCst),

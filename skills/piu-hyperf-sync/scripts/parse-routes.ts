@@ -12,6 +12,8 @@
  *     "middleware":["CorsMiddleware","AuthToken"]}]
  */
 
+import { stripVTControlCharacters } from "node:util"
+
 interface Route {
   server: string
   method: string
@@ -21,7 +23,7 @@ interface Route {
 }
 
 const input = await Bun.stdin.text()
-const lines = input.split("\n")
+const lines = stripVTControlCharacters(input).split(/\r?\n/).map(line => line.trimStart())
 
 // Detect column boundaries from the first separator line.
 // The separator looks like: +--------+----------+------...+
@@ -46,10 +48,10 @@ function extractCells(line: string, boundaries: number[]): string[] {
 }
 
 // Find the first separator line to derive column positions
-const separatorLine = lines.find((l) => l.startsWith("+"))
+const separatorLine = lines.find((l) => /^\+(?:-+\+){5,}\s*$/.test(l))
 if (!separatorLine) {
-  console.log("[]")
-  process.exit(0)
+  console.error("Expected a Hyperf describe:routes table with five columns")
+  process.exit(1)
 }
 const boundaries = parseColumnBoundaries(separatorLine)
 
@@ -87,20 +89,13 @@ for (const line of lines) {
   }
 }
 
-// Post-process: strip CorsMiddleware (global, not auth-relevant)
-for (const route of routes) {
-  route.middleware = route.middleware.filter((m) => m !== "CorsMiddleware")
-}
-
-// Post-process: split dual-method routes (GET|POST → two entries)
+// Keep middleware order while removing repeated/global entries.
 const expanded: Route[] = []
 for (const route of routes) {
-  if (route.method.includes("|")) {
-    for (const m of route.method.split("|")) {
-      expanded.push({ ...route, method: m, middleware: [...route.middleware] })
-    }
-  } else {
-    expanded.push(route)
+  const middleware = [...new Set(route.middleware.filter(m => m && m !== "CorsMiddleware"))]
+  const methods = new Set(route.method.split("|").map(m => m.trim().toUpperCase()).filter(Boolean))
+  for (const method of methods) {
+    expanded.push({ ...route, method, middleware })
   }
 }
 

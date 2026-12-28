@@ -1,50 +1,102 @@
 @import 'tailwindcss';
 
-/* ============================================================
-   PIU Design System — "Terminal Luxe"
-   Deep carbon backgrounds, warm coral accent, dual typography
-   ============================================================ */
+/* Warm paper and charcoal. Nested theme scopes let the graph switch independently. */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-primary: #faf8f5;
+  --bg-secondary: #f4efe8;
+  --bg-tertiary: #fffdf9;
+  --bg-surface: #fff;
+  --bg-elevated: #fff;
+  --bg-hover: #efe9e2;
+  --border: #e6ddd3;
+  --border-hover: #cdbfb1;
+  --border-active: #a39385;
+  --text-primary: #1f1a17;
+  --text-secondary: #63584f;
+  --text-tertiary: #75685e;
+  --text-quaternary: #897b70;
+
+  /* Keep white button labels above 4.5:1, including on hover. */
+  --accent: #c73f1e;
+  --accent-hover: #d14622;
+  --on-primary: #fff;
+  --success: #146b47;
+  --warning: #905400;
+  --error: #b52735;
+  --info: #215e9d;
+  --method-get: var(--success);
+  --method-post: var(--warning);
+  --method-put: var(--info);
+  --method-delete: var(--error);
+  --method-patch: #783895;
+  --method-head: #046573;
+  --method-options: #9b3565;
+
+  --shadow-soft: rgb(64 40 20 / 6%);
+  --shadow-panel: rgb(64 40 20 / 9%);
+  --shadow-popup: rgb(64 40 20 / 16%);
+  --mask: rgb(40 27 18 / 32%);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-primary: #141210;
+  --bg-secondary: #1b1815;
+  --bg-tertiary: #201c19;
+  --bg-surface: #231f1c;
+  --bg-elevated: #292420;
+  --bg-hover: #2c2622;
+  --border: #332c26;
+  --border-hover: #554a42;
+  --border-active: #807166;
+  --text-primary: #f5efe8;
+  --text-secondary: #aba095;
+  --text-tertiary: #a5998e;
+  --text-quaternary: #91857c;
+
+  --accent: #f26b42;
+  --accent-hover: #ff8259;
+  --on-primary: #24130c;
+  --success: #64d6a0;
+  --warning: #ffbd62;
+  --error: #ff8181;
+  --info: #86baff;
+  --method-get: var(--success);
+  --method-post: var(--warning);
+  --method-put: var(--info);
+  --method-delete: var(--error);
+  --method-patch: #d2a0f9;
+  --method-head: #6ad5df;
+  --method-options: #ffa0cd;
+
+  --shadow-soft: rgb(10 6 3 / 20%);
+  --shadow-panel: rgb(10 6 3 / 30%);
+  --shadow-popup: rgb(10 6 3 / 48%);
+  --mask: rgb(10 6 3 / 58%);
+}
+
+:root,
+[data-theme] {
+  --accent-subtle: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 25%, transparent);
+  --selection: color-mix(in srgb, var(--accent) 25%, var(--bg-surface));
+  --success-subtle: color-mix(in srgb, var(--success) 9%, transparent);
+  --success-border: color-mix(in srgb, var(--success) 26%, transparent);
+  --warning-subtle: color-mix(in srgb, var(--warning) 9%, transparent);
+  --warning-border: color-mix(in srgb, var(--warning) 26%, transparent);
+  --error-subtle: color-mix(in srgb, var(--error) 9%, transparent);
+  --error-border: color-mix(in srgb, var(--error) 26%, transparent);
+  --info-subtle: color-mix(in srgb, var(--info) 9%, transparent);
+  --info-border: color-mix(in srgb, var(--info) 26%, transparent);
+  --glass-panel: color-mix(in srgb, var(--bg-secondary) 78%, transparent);
+  --glass-bar: color-mix(in srgb, var(--bg-tertiary) 86%, transparent);
+  --glass-popup: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+  --border-subtle: color-mix(in srgb, var(--border) 75%, transparent);
+}
 
 :root {
-  /* === Backgrounds: deep carbon with blue undertone === */
-  --bg-primary: #0a0a0f;
-  --bg-secondary: #101018;
-  --bg-tertiary: #16161f;
-  --bg-surface: #1a1a24;
-  --bg-elevated: #1e1e2a;
-  --bg-hover: #22222e;
-
-  /* === Text: warm gray spectrum === */
-  --text-primary: #e2e2e8;
-  --text-secondary: #8b8b99;
-  --text-tertiary: #8a8a9e;
-
-  /* === Accent: warm coral === */
-  --accent: #f97316;
-  --accent-hover: #fb923c;
-  --accent-subtle: rgba(249, 115, 22, 0.12);
-  --accent-glow: rgba(249, 115, 22, 0.25);
-
-  /* === Semantic === */
-  --success: #10b981;
-  --warning: #f59e0b;
-  --error: #ef4444;
-  --info: #3b82f6;
-
-  /* === Borders === */
-  --border: #1e1e28;
-  --border-hover: #2a2a38;
-  --border-active: #363648;
-
-  /* === Method colors (refined) === */
-  --method-get: #34d399;
-  --method-post: #fbbf24;
-  --method-put: #60a5fa;
-  --method-delete: #f87171;
-  --method-patch: #c084fc;
-  --method-head: #22d3ee;
-  --method-options: #a78bfa;
-
   /* === Fonts === */
   --font-ui: var(--font-jakarta), 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-code: var(--font-mono), 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
@@ -69,6 +121,16 @@
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+}
+
+::selection {
+  color: var(--text-primary);
+  background: var(--selection);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 body {
@@ -127,13 +189,13 @@ body::before {
   text-transform: uppercase;
 }
 
-.method-pill-get { background: rgba(52, 211, 153, 0.12); color: var(--method-get); }
-.method-pill-post { background: rgba(251, 191, 36, 0.12); color: var(--method-post); }
-.method-pill-put { background: rgba(96, 165, 250, 0.12); color: var(--method-put); }
-.method-pill-delete { background: rgba(248, 113, 113, 0.12); color: var(--method-delete); }
-.method-pill-patch { background: rgba(192, 132, 252, 0.12); color: var(--method-patch); }
-.method-pill-head { background: rgba(34, 211, 238, 0.12); color: var(--method-head); }
-.method-pill-options { background: rgba(167, 139, 250, 0.12); color: var(--method-options); }
+.method-pill-get { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-get); }
+.method-pill-post { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-post); }
+.method-pill-put { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-put); }
+.method-pill-delete { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-delete); }
+.method-pill-patch { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-patch); }
+.method-pill-head { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-head); }
+.method-pill-options { background: color-mix(in srgb, currentColor 9%, transparent); color: var(--method-options); }
 
 /* ============================================================
    Scrollbar
@@ -193,7 +255,7 @@ body::before {
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   /* Subtle elevation separates sidebars from the base layer */
   box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.2),
+    0 1px 3px var(--shadow-soft),
     0 0 0 1px var(--border);
 }
 
@@ -202,7 +264,7 @@ body::before {
   /* Left sidebar also uses Liquid Glass material */
   -webkit-backdrop-filter: blur(24px) saturate(1.3);
   backdrop-filter: blur(24px) saturate(1.3);
-  background: rgba(16, 16, 24, 0.75);
+  background: var(--glass-panel);
 }
 
 .panel-sidebar-right {
@@ -210,7 +272,7 @@ body::before {
   /* Right sidebar uses Liquid Glass material (regular variant) */
   -webkit-backdrop-filter: blur(24px) saturate(1.3);
   backdrop-filter: blur(24px) saturate(1.3);
-  background: rgba(16, 16, 24, 0.75);
+  background: var(--glass-panel);
 }
 
 .panel-content {
@@ -223,7 +285,7 @@ body::before {
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   /* Content area is the primary focus — slightly elevated */
   box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.25),
+    0 2px 8px var(--shadow-panel),
     0 0 0 1px var(--border);
 }
 
@@ -235,7 +297,7 @@ body::before {
 
 /* ============================================================
    Liquid Glass Material System
-   Apple HIG Liquid Glass adapted for dark-mode desktop (Tauri).
+   Apple HIG Liquid Glass adapted for desktop (Tauri).
    Regular variant: blur 20-40px, opacity 0.6-0.8, saturation 1.2-1.5x
    ============================================================ */
 
@@ -243,7 +305,7 @@ body::before {
 .glass {
   -webkit-backdrop-filter: blur(24px) saturate(1.3);
   backdrop-filter: blur(24px) saturate(1.3);
-  background: rgba(16, 16, 24, 0.72);
+  background: var(--glass-panel);
 }
 
 /* Glass header — floats above scrolling content */
@@ -253,18 +315,18 @@ body::before {
   z-index: 10;
   -webkit-backdrop-filter: blur(20px) saturate(1.3);
   backdrop-filter: blur(20px) saturate(1.3);
-  background: rgba(22, 22, 31, 0.78);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2);
+  background: var(--glass-bar);
+  border-bottom: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 0 var(--shadow-soft);
 }
 
 /* Glass footer — fixed action bar at bottom */
 .glass-footer {
   -webkit-backdrop-filter: blur(20px) saturate(1.3);
   backdrop-filter: blur(20px) saturate(1.3);
-  background: rgba(22, 22, 31, 0.78);
-  border-top: 1px solid rgba(255, 255, 255, 0.04);
-  box-shadow: 0 -1px 0 rgba(0, 0, 0, 0.2);
+  background: var(--glass-bar);
+  border-top: 1px solid var(--border-subtle);
+  box-shadow: 0 -1px 0 var(--shadow-soft);
 }
 
 /* Scroll area with edge fade effects */
@@ -294,13 +356,13 @@ body::before {
 }
 
 .glass-tree .ant-tree-node-content-wrapper:hover {
-  background-color: rgba(255, 255, 255, 0.04) !important;
+  background-color: var(--bg-hover) !important;
 }
 
 .glass-tree .ant-tree-node-selected {
-  background-color: rgba(249, 115, 22, 0.1) !important;
+  background-color: var(--accent-subtle) !important;
   border-radius: var(--radius-sm);
-  box-shadow: inset 0 0 0 1px rgba(249, 115, 22, 0.08);
+  box-shadow: inset 0 0 0 1px var(--accent-subtle);
 }
 
 /* Glass separator — ultra-thin divider on translucent surfaces */
@@ -309,8 +371,8 @@ body::before {
   background: linear-gradient(
     to right,
     transparent,
-    rgba(255, 255, 255, 0.06) 20%,
-    rgba(255, 255, 255, 0.06) 80%,
+    var(--border) 20%,
+    var(--border) 80%,
     transparent
   );
 }
@@ -382,13 +444,13 @@ body::before {
   font-family: var(--font-code);
   font-size: 13px;
   line-height: 1.6;
-  background: rgba(16, 16, 24, 0.5);
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 16px;
   color: var(--text-primary);
   user-select: text;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.2);
+  box-shadow: inset 0 1px 3px var(--shadow-soft);
 }
 
 /* Ensure form elements remain selectable */
@@ -398,7 +460,7 @@ input, textarea, [contenteditable="true"] {
 
 /* Inner shadow depth for inputs */
 .input-depth textarea {
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: inset 0 1px 3px var(--shadow-panel) !important;
 }
 
 /* Hover glow for primary buttons */
@@ -483,7 +545,7 @@ input, textarea, [contenteditable="true"] {
 }
 
 /* ============================================================
-   Ant Design Dark Overrides
+   Ant Design Overrides
    ============================================================ */
 
 /* Tree */
@@ -532,7 +594,7 @@ input, textarea, [contenteditable="true"] {
   border-color: var(--border) !important;
   color: var(--text-primary) !important;
   transition: all var(--transition-base) !important;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2) !important;
+  box-shadow: inset 0 1px 2px var(--shadow-soft) !important;
 }
 
 .ant-input:hover,
@@ -545,11 +607,12 @@ input, textarea, [contenteditable="true"] {
 .ant-input-affix-wrapper-focused,
 .ant-select-focused .ant-select-selector {
   border-color: var(--accent) !important;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2), 0 0 0 2px var(--accent-subtle) !important;
+  box-shadow: inset 0 1px 2px var(--shadow-soft), 0 0 0 2px var(--accent-subtle) !important;
 }
 
 /* Buttons */
-.ant-btn-primary {
+.ant-btn-primary:not(:disabled, .ant-btn-dangerous) {
+  color: var(--on-primary) !important;
   background: var(--accent) !important;
   border-color: var(--accent) !important;
   font-family: var(--font-ui) !important;
@@ -557,44 +620,44 @@ input, textarea, [contenteditable="true"] {
   transition: all var(--transition-base) !important;
 }
 
-.ant-btn-primary:hover {
+.ant-btn-primary:not(:disabled, .ant-btn-dangerous):hover {
   background: var(--accent-hover) !important;
   border-color: var(--accent-hover) !important;
   box-shadow: 0 0 12px var(--accent-glow);
 }
 
-.ant-btn-default {
+.ant-btn-default:not(:disabled, .ant-btn-dangerous) {
   background: var(--bg-surface) !important;
   border-color: var(--border) !important;
   color: var(--text-secondary) !important;
 }
 
-.ant-btn-default:hover {
+.ant-btn-default:not(:disabled, .ant-btn-dangerous):hover {
   border-color: var(--border-hover) !important;
   color: var(--text-primary) !important;
 }
 
 /* Modal — Liquid Glass overlay */
 .ant-modal-content {
-  background: rgba(22, 22, 31, 0.88) !important;
+  background: var(--glass-popup) !important;
   -webkit-backdrop-filter: blur(40px) saturate(1.4) !important;
   backdrop-filter: blur(40px) saturate(1.4) !important;
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid var(--border) !important;
   border-radius: var(--radius-lg) !important;
   box-shadow:
-    0 24px 80px rgba(0, 0, 0, 0.5),
-    0 0 0 1px rgba(255, 255, 255, 0.03) !important;
+    0 24px 80px var(--shadow-popup),
+    0 0 0 1px var(--border-subtle) !important;
 }
 
 .ant-modal-mask {
   -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
   backdrop-filter: blur(12px) saturate(1.2) !important;
-  background: rgba(0, 0, 0, 0.5) !important;
+  background: var(--mask) !important;
 }
 
 .ant-modal-header {
   background: transparent !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
 }
 
 .ant-modal-title {
@@ -604,7 +667,7 @@ input, textarea, [contenteditable="true"] {
 
 /* Drawer — Liquid Glass overlay */
 .ant-drawer .ant-drawer-content {
-  background: rgba(22, 22, 31, 0.9) !important;
+  background: var(--glass-popup) !important;
   -webkit-backdrop-filter: blur(40px) saturate(1.4) !important;
   backdrop-filter: blur(40px) saturate(1.4) !important;
 }
@@ -612,12 +675,12 @@ input, textarea, [contenteditable="true"] {
 .ant-drawer .ant-drawer-mask {
   -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
   backdrop-filter: blur(12px) saturate(1.2) !important;
-  background: rgba(0, 0, 0, 0.5) !important;
+  background: var(--mask) !important;
 }
 
 .ant-drawer .ant-drawer-header {
   background: transparent !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
 }
 
 /* Tags */
@@ -643,18 +706,18 @@ input, textarea, [contenteditable="true"] {
 
 /* Select dropdown — Liquid Glass */
 .ant-select-dropdown {
-  background: rgba(22, 22, 31, 0.88) !important;
+  background: var(--glass-popup) !important;
   -webkit-backdrop-filter: blur(32px) saturate(1.3) !important;
   backdrop-filter: blur(32px) saturate(1.3) !important;
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid var(--border) !important;
   border-radius: var(--radius-md) !important;
   box-shadow:
-    0 8px 32px rgba(0, 0, 0, 0.4),
-    0 0 0 1px rgba(255, 255, 255, 0.03) !important;
+    0 8px 32px var(--shadow-popup),
+    0 0 0 1px var(--border-subtle) !important;
 }
 
 .ant-select-item-option-active {
-  background: rgba(255, 255, 255, 0.05) !important;
+  background: var(--bg-hover) !important;
 }
 
 .ant-select-item-option-selected {
@@ -692,18 +755,18 @@ input, textarea, [contenteditable="true"] {
 
 /* Dropdown menu — Liquid Glass */
 .ant-dropdown .ant-dropdown-menu {
-  background: rgba(22, 22, 31, 0.88) !important;
+  background: var(--glass-popup) !important;
   -webkit-backdrop-filter: blur(32px) saturate(1.3) !important;
   backdrop-filter: blur(32px) saturate(1.3) !important;
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid var(--border) !important;
   border-radius: var(--radius-md) !important;
   box-shadow:
-    0 8px 32px rgba(0, 0, 0, 0.4),
-    0 0 0 1px rgba(255, 255, 255, 0.03) !important;
+    0 8px 32px var(--shadow-popup),
+    0 0 0 1px var(--border-subtle) !important;
 }
 
 .ant-dropdown .ant-dropdown-menu-item:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
+  background: var(--bg-hover) !important;
 }
 
 /* Spin */
@@ -732,12 +795,12 @@ input, textarea, [contenteditable="true"] {
   background: var(--bg-primary) !important;
 }
 
-/* React Flow — dark theme overrides */
+/* React Flow — theme overrides */
 .react-flow__controls {
   background: var(--bg-elevated) !important;
   border: 1px solid var(--border) !important;
   border-radius: var(--radius-md) !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: 0 4px 16px var(--shadow-panel) !important;
 }
 
 .react-flow__controls-button {

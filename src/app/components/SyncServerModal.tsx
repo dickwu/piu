@@ -9,12 +9,12 @@ import {
   CheckCircleOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 import { useSyncStore } from '../stores/syncStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useCollectionStore } from '../stores/collectionStore';
 import { useEnvironmentStore } from '../stores/environmentStore';
-import type { SyncResult, SyncCloneResult } from '../types';
+import type { SyncResult } from '../types';
 
 interface SyncServerModalProps {
   open: boolean;
@@ -22,9 +22,6 @@ interface SyncServerModalProps {
 }
 
 const DEFAULT_PORT = 4444;
-const BLUE = '#3b82f6';
-const BLUE_HOVER = '#2563eb';
-const GREEN = '#10b981';
 
 function generateJoinKey(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
@@ -33,26 +30,10 @@ function generateJoinKey(): string {
   return Array.from(array, (byte) => chars.charAt(byte % chars.length)).join('');
 }
 
-function blueHover(e: React.MouseEvent<HTMLElement>) {
-  e.currentTarget.style.background = BLUE_HOVER;
-  e.currentTarget.style.borderColor = BLUE_HOVER;
-}
-
-function blueLeave(e: React.MouseEvent<HTMLElement>) {
-  e.currentTarget.style.background = BLUE;
-  e.currentTarget.style.borderColor = BLUE;
-}
-
-const blueBtnStyle: React.CSSProperties = {
-  background: BLUE,
-  borderColor: BLUE,
-  color: '#fff',
-};
-
 const labelStyle: React.CSSProperties = {
   display: 'block',
   fontSize: 12,
-  color: '#8b8b99',
+  color: 'var(--text-secondary)',
   marginBottom: 6,
 };
 
@@ -61,6 +42,7 @@ function HostPanel() {
   const { serverStatus, startServer, stopServer, refreshServerStatus } = useSyncStore();
   const { projects, activeProjectId } = useProjectStore();
 
+  const formId = useId();
   const [port, setPort] = useState(DEFAULT_PORT);
   const [joinKey, setJoinKey] = useState(() => generateJoinKey());
   const [projectId, setProjectId] = useState<string | undefined>(activeProjectId ?? undefined);
@@ -125,8 +107,8 @@ function HostPanel() {
           justifyContent: 'space-between',
           padding: '8px 12px',
           borderRadius: 6,
-          border: '1px solid #1e1e28',
-          background: '#16161f',
+          border: '1px solid var(--border)',
+          background: 'var(--bg-tertiary)',
         }}
       >
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -135,17 +117,17 @@ function HostPanel() {
               width: 8,
               height: 8,
               borderRadius: '50%',
-              background: serverStatus.running ? BLUE : '#8a8a9e',
+              background: serverStatus.running ? 'var(--info)' : 'var(--text-tertiary)',
               display: 'inline-block',
             }}
           />
-          <span style={{ fontSize: 13, fontWeight: 600, color: '#e2e2e8' }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
             Status: {serverStatus.running ? 'Hosting' : 'Stopped'}
           </span>
         </span>
         <CloseCircleOutlined
           style={{
-            color: '#8a8a9e',
+            color: 'var(--text-tertiary)',
             cursor: serverStatus.running ? 'pointer' : 'default',
             opacity: serverStatus.running ? 1 : 0.4,
             fontSize: 14,
@@ -158,8 +140,9 @@ function HostPanel() {
       {!serverStatus.running && (
         <>
           <div>
-            <label style={labelStyle}>Port</label>
+            <label htmlFor={`${formId}-port`} style={labelStyle}>Port</label>
             <InputNumber
+              id={`${formId}-port`}
               value={port}
               onChange={(v) => v && setPort(v)}
               min={1024}
@@ -169,9 +152,10 @@ function HostPanel() {
           </div>
 
           <div>
-            <label style={labelStyle}>Join Key</label>
+            <label htmlFor={`${formId}-join-key`} style={labelStyle}>Join Key</label>
             <div style={{ display: 'flex', gap: 8 }}>
               <Input.Password
+                id={`${formId}-join-key`}
                 value={joinKey}
                 onChange={(e) => setJoinKey(e.target.value)}
                 style={{ flex: 1 }}
@@ -185,8 +169,9 @@ function HostPanel() {
           </div>
 
           <div>
-            <label style={labelStyle}>Project</label>
+            <label htmlFor={`${formId}-project`} style={labelStyle}>Project</label>
             <Select
+              id={`${formId}-project`}
               value={projectId}
               onChange={setProjectId}
               placeholder="Select project"
@@ -206,9 +191,6 @@ function HostPanel() {
         onClick={serverStatus.running ? handleStop : handleStart}
         loading={loading}
         danger={serverStatus.running}
-        style={serverStatus.running ? undefined : blueBtnStyle}
-        onMouseEnter={serverStatus.running ? undefined : blueHover}
-        onMouseLeave={serverStatus.running ? undefined : blueLeave}
       >
         {serverStatus.running ? 'Stop Sync Server' : 'Start Sync Server'}
       </Button>
@@ -219,31 +201,31 @@ function HostPanel() {
           style={{
             padding: '12px 16px',
             borderRadius: 6,
-            border: '1px solid #1e1e28',
-            background: '#0f0f18',
+            border: '1px solid var(--border)',
+            background: 'var(--bg-primary)',
           }}
         >
-          <div style={{ fontSize: 13, fontWeight: 600, color: '#e2e2e8', marginBottom: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 12 }}>
             Share these with the other Piu
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: '#8b8b99' }}>Port</span>
-              <span style={{ color: '#e2e2e8', fontFamily: 'var(--font-code)' }}>{port}</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Port</span>
+              <span style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-code)' }}>{port}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: '#8b8b99' }}>Join Key</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Join Key</span>
               <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ color: '#e2e2e8', fontFamily: 'var(--font-code)' }}>{joinKey}</span>
+                <span style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-code)' }}>{joinKey}</span>
                 <CopyOutlined
-                  style={{ color: '#8a8a9e', cursor: 'pointer', fontSize: 11 }}
+                  style={{ color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: 11 }}
                   onClick={() => copyText(joinKey, 'Join key')}
                 />
               </span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: '#8b8b99' }}>Your IP</span>
-              <span style={{ color: '#8b8b99', fontFamily: 'var(--font-code)', fontSize: 11 }}>
+              <span style={{ color: 'var(--text-secondary)' }}>Your IP</span>
+              <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-code)', fontSize: 11 }}>
                 (check your network settings)
               </span>
             </div>
@@ -256,10 +238,10 @@ function HostPanel() {
           style={{
             padding: '8px 12px',
             borderRadius: 6,
-            border: '1px solid #3b82f620',
-            background: '#3b82f610',
+            border: '1px solid var(--info-border)',
+            background: 'var(--info-subtle)',
             fontSize: 11,
-            color: '#8b8b99',
+            color: 'var(--text-secondary)',
             lineHeight: 1.5,
           }}
         >
@@ -278,6 +260,7 @@ function ConnectPanel() {
   const { loadEnvironments } = useEnvironmentStore();
 
   const [host, setHost] = useState('');
+  const formId = useId();
   const [port, setPort] = useState(DEFAULT_PORT);
   const [joinKey, setJoinKey] = useState('');
   const [projectId, setProjectId] = useState<string | undefined>(activeProjectId ?? undefined);
@@ -320,8 +303,9 @@ function ConnectPanel() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div>
-        <label style={labelStyle}>Host IP</label>
+        <label htmlFor={`${formId}-host-ip`} style={labelStyle}>Host IP</label>
         <Input
+          id={`${formId}-host-ip`}
           value={host}
           onChange={(e) => setHost(e.target.value)}
           placeholder="192.168.1.x"
@@ -330,8 +314,9 @@ function ConnectPanel() {
       </div>
 
       <div>
-        <label style={labelStyle}>Port</label>
+        <label htmlFor={`${formId}-port`} style={labelStyle}>Port</label>
         <InputNumber
+          id={`${formId}-port`}
           value={port}
           onChange={(v) => v && setPort(v)}
           min={1024}
@@ -341,8 +326,9 @@ function ConnectPanel() {
       </div>
 
       <div>
-        <label style={labelStyle}>Join Key</label>
+        <label htmlFor={`${formId}-join-key`} style={labelStyle}>Join Key</label>
         <Input.Password
+          id={`${formId}-join-key`}
           value={joinKey}
           onChange={(e) => setJoinKey(e.target.value)}
           placeholder="Paste the join key from host"
@@ -350,8 +336,9 @@ function ConnectPanel() {
       </div>
 
       <div>
-        <label style={labelStyle}>Local Project</label>
+        <label htmlFor={`${formId}-local-project`} style={labelStyle}>Local Project</label>
         <Select
+          id={`${formId}-local-project`}
           value={projectId}
           onChange={setProjectId}
           allowClear
@@ -366,10 +353,10 @@ function ConnectPanel() {
           style={{
             padding: '8px 12px',
             borderRadius: 6,
-            border: '1px solid #3b82f620',
-            background: '#3b82f610',
+            border: '1px solid var(--info-border)',
+            background: 'var(--info-subtle)',
             fontSize: 11,
-            color: '#8b8b99',
+            color: 'var(--text-secondary)',
             lineHeight: 1.5,
           }}
         >
@@ -384,9 +371,6 @@ function ConnectPanel() {
         icon={<SyncOutlined spin={connecting} />}
         onClick={handleSync}
         loading={connecting}
-        style={blueBtnStyle}
-        onMouseEnter={blueHover}
-        onMouseLeave={blueLeave}
       >
         {connecting ? 'Syncing...' : projectId ? 'Sync Now' : 'Clone from Host'}
       </Button>
@@ -397,8 +381,8 @@ function ConnectPanel() {
           style={{
             padding: '12px 16px',
             borderRadius: 6,
-            border: `1px solid ${syncResult.errors.length > 0 ? '#ef444433' : '#10b98133'}`,
-            background: syncResult.errors.length > 0 ? '#ef444410' : '#10b98110',
+            border: `1px solid ${syncResult.errors.length > 0 ? 'var(--error-border)' : 'var(--success-border)'}`,
+            background: syncResult.errors.length > 0 ? 'var(--error-subtle)' : 'var(--success-subtle)',
           }}
         >
           <div
@@ -409,7 +393,7 @@ function ConnectPanel() {
               marginBottom: 8,
               fontSize: 13,
               fontWeight: 600,
-              color: syncResult.errors.length > 0 ? '#ef4444' : GREEN,
+              color: syncResult.errors.length > 0 ? 'var(--error)' : 'var(--success)',
             }}
           >
             <CheckCircleOutlined />
@@ -417,23 +401,23 @@ function ConnectPanel() {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#8b8b99' }}>Pulled (new)</span>
-              <span style={{ color: '#e2e2e8' }}>{syncResult.pulled_created}</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Pulled (new)</span>
+              <span style={{ color: 'var(--text-primary)' }}>{syncResult.pulled_created}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#8b8b99' }}>Pulled (updated)</span>
-              <span style={{ color: '#e2e2e8' }}>{syncResult.pulled_updated}</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Pulled (updated)</span>
+              <span style={{ color: 'var(--text-primary)' }}>{syncResult.pulled_updated}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#8b8b99' }}>Pushed</span>
-              <span style={{ color: '#e2e2e8' }}>{syncResult.pushed}</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Pushed</span>
+              <span style={{ color: 'var(--text-primary)' }}>{syncResult.pushed}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#8b8b99' }}>Deleted</span>
-              <span style={{ color: '#e2e2e8' }}>{syncResult.deleted}</span>
+              <span style={{ color: 'var(--text-secondary)' }}>Deleted</span>
+              <span style={{ color: 'var(--text-primary)' }}>{syncResult.deleted}</span>
             </div>
             {syncResult.errors.length > 0 && (
-              <div style={{ marginTop: 4, color: '#ef4444', fontSize: 11, lineHeight: 1.4 }}>
+              <div style={{ marginTop: 4, color: 'var(--error)', fontSize: 11, lineHeight: 1.4 }}>
                 {syncResult.errors.map((err, i) => (
                   <div key={i}>{err}</div>
                 ))}

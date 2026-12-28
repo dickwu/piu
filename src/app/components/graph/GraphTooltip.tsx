@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useGraphTheme } from '../../hooks/useGraphTheme';
+import { getApiIndex } from '../../utils/graphImpact';
+
+import { useEffect, useState, type RefObject } from 'react';
 import type { CSSProperties } from 'react';
 import type Sigma from 'sigma';
 import { useGraphStore } from '../../stores/graphStore';
-import { findClusterForNode, type ClusterInfo } from '../../utils/graphClustering';
-import type Graph from 'graphology';
+
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -15,21 +17,6 @@ const HOVER_DELAY_MS = 200;
 const TOOLTIP_OFFSET_X = 16;
 const TOOLTIP_OFFSET_Y = 12;
 
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#34d399',
-  POST: '#fbbf24',
-  PUT: '#60a5fa',
-  DELETE: '#f87171',
-  PATCH: '#c084fc',
-};
-
-const DEFAULT_METHOD_COLOR = '#94a3b8';
-
-const ENTITY_TYPE_COLORS: Record<string, string> = {
-  collection: '#818cf8',
-  request: '#94a3b8',
-  model: '#f472b6',
-};
 
 const EDGE_TYPE_LABELS: Record<string, string> = {
   'req-reqModel': 'req body',
@@ -45,24 +32,19 @@ const EDGE_TYPE_LABELS: Record<string, string> = {
 // Style helpers
 // ---------------------------------------------------------------------------
 
-function hexToRgba(hex: string, alpha: number): string {
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
 const tooltipStyle: CSSProperties = {
-  position: 'fixed',
-  zIndex: 9999,
-  background: 'rgba(17, 19, 32, 0.88)',
+  position: 'absolute',
+  zIndex: 15,
+  background: 'var(--glass-popup)',
   backdropFilter: 'blur(12px)',
-  border: '1px solid rgba(255, 255, 255, 0.1)',
+  border: '1px solid var(--border)',
   borderRadius: 8,
   padding: '10px 14px',
-  minWidth: 180,
+  width: 'min(270px, calc(100% - 16px))',
+  maxHeight: 'calc(100% - 20px)',
+  overflow: 'hidden',
   maxWidth: 280,
-  boxShadow: '0 4px 20px rgba(0, 0, 0, 0.5)',
+  boxShadow: '0 4px 20px var(--shadow-popup)',
   fontFamily: 'var(--font-ui)',
   pointerEvents: 'none',
   display: 'flex',
@@ -83,54 +65,10 @@ interface GraphTooltipProps {
 // ---------------------------------------------------------------------------
 
 interface MousePos {
+  width: number;
+  height: number;
   clientX: number;
   clientY: number;
-}
-
-// ---------------------------------------------------------------------------
-// Cluster summary helper
-// ---------------------------------------------------------------------------
-
-function getClusterSummary(
-  clusterId: string,
-  clusters: Map<string, ClusterInfo>,
-  graph: Graph | null,
-): string {
-  const cluster = clusters.get(clusterId);
-  if (!cluster || !graph) return '';
-
-  let collections = 0;
-  let requests = 0;
-  let models = 0;
-  const methods: Record<string, number> = {};
-
-  for (const nid of cluster.nodeIds) {
-    if (!graph.hasNode(nid)) continue;
-    const attrs = graph.getNodeAttributes(nid);
-    const entityType = attrs.entity_type as string;
-    if (entityType === 'collection') {
-      collections++;
-    } else if (entityType === 'request') {
-      requests++;
-      const props = (attrs.properties ?? {}) as Record<string, unknown>;
-      const method = ((props.method as string) ?? 'GET').toUpperCase();
-      methods[method] = (methods[method] ?? 0) + 1;
-    } else if (entityType === 'model') {
-      models++;
-    }
-  }
-
-  const parts: string[] = [];
-  if (collections > 0) parts.push(`${collections} collection${collections > 1 ? 's' : ''}`);
-  if (requests > 0) parts.push(`${requests} request${requests > 1 ? 's' : ''}`);
-  if (models > 0) parts.push(`${models} model${models > 1 ? 's' : ''}`);
-
-  const sortedMethods = Object.entries(methods).sort((a, b) => b[1] - a[1]);
-  const dominant = sortedMethods[0];
-  const methodNote =
-    dominant && dominant[1] > requests * 0.5 ? ` (${dominant[0]}-heavy)` : '';
-
-  return parts.join(', ') + methodNote;
 }
 
 // ---------------------------------------------------------------------------
@@ -138,171 +76,47 @@ function getClusterSummary(
 // ---------------------------------------------------------------------------
 
 export default function GraphTooltip({ sigmaRef }: GraphTooltipProps) {
+  const { entities } = useGraphTheme();
   const hoveredNodeId = useGraphStore((s) => s.hoveredNodeId);
   const graph = useGraphStore((s) => s.graph);
-  const clusterMode = useGraphStore((s) => s.clusterMode);
-  const clusters = useGraphStore((s) => s.clusters);
+  const [position, setPosition] = useState<MousePos | null>(null);
 
-  const [visible, setVisible] = useState(false);
-  const [mousePos, setMousePos] = useState<MousePos>({ clientX: 0, clientY: 0 });
-
-  const showTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Track mouse position globally as fallback positioning
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      setMousePos({ clientX: e.clientX, clientY: e.clientY });
+    setPosition(null);
+    const sigma = sigmaRef.current;
+    if (!sigma || !hoveredNodeId || !graph?.hasNode(hoveredNodeId)) return;
+    const update = () => {
+      const data = sigma.getNodeDisplayData(hoveredNodeId);
+      if (!data || data.visibility === 'hidden') return setPosition(null);
+      const point = sigma.framedGraphToViewport(data);
+      setPosition({ ...sigma.getDimensions(), clientX: Math.round(point.x), clientY: Math.round(point.y) });
     };
-    window.addEventListener('mousemove', onMove);
-    return () => window.removeEventListener('mousemove', onMove);
-  }, []);
-
-  // Show tooltip after delay; clear immediately on node-out
-  useEffect(() => {
-    if (showTimerRef.current !== null) {
-      clearTimeout(showTimerRef.current);
-      showTimerRef.current = null;
-    }
-
-    if (hoveredNodeId === null) {
-      setVisible(false);
-      return;
-    }
-
-    showTimerRef.current = setTimeout(() => {
-      setVisible(true);
+    const timer = setTimeout(() => {
+      update();
+      sigma.on('afterRender', update);
     }, HOVER_DELAY_MS);
-
     return () => {
-      if (showTimerRef.current !== null) {
-        clearTimeout(showTimerRef.current);
-        showTimerRef.current = null;
-      }
+      clearTimeout(timer);
+      sigma.off('afterRender', update);
     };
-  }, [hoveredNodeId]);
+  }, [hoveredNodeId, graph, sigmaRef]);
 
-  if (!visible || hoveredNodeId === null || !graph || !graph.hasNode(hoveredNodeId)) {
-    return null;
-  }
-
-  // Position tooltip using Sigma viewport coordinates when available,
-  // falling back to mouse position. Sigma coords are more accurate since
-  // they track the actual node position rather than the cursor.
-  const viewportW = window.innerWidth;
-  const viewportH = window.innerHeight;
-  const tooltipW = 280;
-  const tooltipH = 160; // rough estimate
-
-  let rawLeft: number;
-  let rawTop: number;
-
-  const sigma = sigmaRef.current;
-  if (sigma) {
-    try {
-      const nodeAttrs = graph.getNodeAttributes(hoveredNodeId);
-      const nx = nodeAttrs.x as number | undefined;
-      const ny = nodeAttrs.y as number | undefined;
-      if (nx !== undefined && ny !== undefined) {
-        const viewportPos = sigma.graphToViewport({ x: nx, y: ny });
-        // Convert from Sigma container-relative to page-relative
-        const container = sigma.getContainer();
-        const rect = container.getBoundingClientRect();
-        rawLeft = rect.left + viewportPos.x + TOOLTIP_OFFSET_X;
-        rawTop = rect.top + viewportPos.y + TOOLTIP_OFFSET_Y;
-      } else {
-        rawLeft = mousePos.clientX + TOOLTIP_OFFSET_X;
-        rawTop = mousePos.clientY + TOOLTIP_OFFSET_Y;
-      }
-    } catch {
-      rawLeft = mousePos.clientX + TOOLTIP_OFFSET_X;
-      rawTop = mousePos.clientY + TOOLTIP_OFFSET_Y;
-    }
-  } else {
-    rawLeft = mousePos.clientX + TOOLTIP_OFFSET_X;
-    rawTop = mousePos.clientY + TOOLTIP_OFFSET_Y;
-  }
-
-  const left = Math.min(rawLeft, viewportW - tooltipW - 8);
-  const top = Math.min(rawTop, viewportH - tooltipH - 8);
+  if (!position || !hoveredNodeId || !graph?.hasNode(hoveredNodeId)) return null;
+  const { width, height } = position;
+  const left = Math.max(8, Math.min(width - 278, position.clientX +
+    (position.clientX + 298 > width ? -270 - TOOLTIP_OFFSET_X : TOOLTIP_OFFSET_X)));
+  const vertical = position.clientY > height / 2
+    ? { bottom: Math.max(8, height - position.clientY + TOOLTIP_OFFSET_Y) }
+    : { top: Math.max(8, position.clientY + TOOLTIP_OFFSET_Y) };
 
   // ---------------------------------------------------------------------------
-  // Overview mode: show cluster info
-  // ---------------------------------------------------------------------------
-
-  if (clusterMode === 'overview') {
-    const clusterId = findClusterForNode(hoveredNodeId, clusters);
-    const cluster = clusterId !== null ? clusters.get(clusterId) : null;
-
-    if (cluster) {
-      const memberCount = cluster.nodeIds.size;
-      const summary = clusterId !== null ? getClusterSummary(clusterId, clusters, graph) : '';
-      const clusterColor = cluster.color;
-      const clusterBg = hexToRgba(clusterColor, 0.15);
-
-      return (
-        <div style={{ ...tooltipStyle, left, top }}>
-          {/* Cluster badge + name */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span
-              style={{
-                background: clusterBg,
-                color: clusterColor,
-                fontSize: 9,
-                fontWeight: 700,
-                padding: '2px 6px',
-                borderRadius: 4,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                flexShrink: 0,
-              }}
-            >
-              cluster
-            </span>
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: 'var(--text-primary)',
-                wordBreak: 'break-word',
-                lineHeight: 1.3,
-              }}
-            >
-              {cluster.name}
-            </span>
-          </div>
-
-          {/* Member count */}
-          <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-            {memberCount} {memberCount === 1 ? 'node' : 'nodes'}
-          </div>
-
-          {/* Breakdown */}
-          {summary && (
-            <div
-              style={{
-                fontSize: 11,
-                color: 'var(--text-secondary)',
-                background: 'rgba(255, 255, 255, 0.04)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                borderRadius: 4,
-                padding: '3px 7px',
-              }}
-            >
-              {summary}
-            </div>
-          )}
-        </div>
-      );
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Default mode: show individual node info
-  // ---------------------------------------------------------------------------
-
   const attrs = graph.getNodeAttributes(hoveredNodeId);
   const entityType = (attrs.entity_type as string) ?? 'request';
   const props = (attrs.properties ?? {}) as Record<string, unknown>;
+
+  const { parents, owners } = getApiIndex(graph);
+  const parent = parents.get(hoveredNodeId);
+  const count = owners.get(hoveredNodeId)?.size ?? 0;
 
   // Collect outgoing edges (max 3)
   const outEdges: Array<{ targetLabel: string; edgeType: string }> = [];
@@ -315,15 +129,15 @@ export default function GraphTooltip({ sigmaRef }: GraphTooltipProps) {
     });
   });
 
-  const typeColor = ENTITY_TYPE_COLORS[entityType] ?? '#94a3b8';
-  const typeBg = hexToRgba(typeColor, 0.15);
+  const typeColor = entities[entityType] ?? 'var(--text-tertiary)';
+  const typeBg = `color-mix(in srgb, ${typeColor} 10%, transparent)`;
 
   return (
     <div
       style={{
         ...tooltipStyle,
         left,
-        top,
+        ...vertical,
       }}
     >
       {/* Entity type badge + name */}
@@ -360,6 +174,8 @@ export default function GraphTooltip({ sigmaRef }: GraphTooltipProps) {
         </span>
       </div>
 
+      {parent && <span style={{ fontSize: 12 }}>Collection · {graph.getNodeAttribute(parent, 'label')}</span>}
+      {entityType === 'model' && <span style={{ fontSize: 12 }}>Used by {count} API{count === 1 ? '' : 's'}</span>}
       {/* URL path (requests only) */}
       {entityType === 'request' && (props.url as string) && (
         <div
@@ -367,8 +183,8 @@ export default function GraphTooltip({ sigmaRef }: GraphTooltipProps) {
             fontFamily: 'var(--font-code)',
             fontSize: 10,
             color: 'var(--text-secondary)',
-            background: 'rgba(255, 255, 255, 0.04)',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
+            background: 'var(--bg-hover)',
+            border: '1px solid var(--border)',
             borderRadius: 4,
             padding: '3px 7px',
             wordBreak: 'break-all',
@@ -433,7 +249,7 @@ export default function GraphTooltip({ sigmaRef }: GraphTooltipProps) {
                   style={{
                     fontSize: 9,
                     color: 'var(--text-tertiary)',
-                    background: 'rgba(255,255,255,0.05)',
+                    background: 'var(--bg-hover)',
                     borderRadius: 3,
                     padding: '1px 4px',
                     flexShrink: 0,
@@ -456,8 +272,9 @@ export default function GraphTooltip({ sigmaRef }: GraphTooltipProps) {
 
 function MethodBadge({ method }: { method: string }) {
   const normalizedMethod = method.toUpperCase();
-  const color = METHOD_COLORS[normalizedMethod] ?? DEFAULT_METHOD_COLOR;
-  const bg = hexToRgba(color, 0.15);
+  const { methods } = useGraphTheme();
+  const color = methods[normalizedMethod] ?? 'var(--text-tertiary)';
+  const bg = `color-mix(in srgb, ${color} 10%, transparent)`;
 
   return (
     <span

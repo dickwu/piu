@@ -1,5 +1,8 @@
+import { getApiFocus } from '../utils/graphImpact';
 import { create } from 'zustand';
-import Graph from 'graphology';
+import type Graph from 'graphology';
+import { ANIMATION_CONFIG } from '../utils/graphConstants';
+import type { ClusterInfo } from '../utils/graphClustering';
 import {
   type FilterState,
   type SearchResult,
@@ -17,17 +20,8 @@ interface SelectedNode {
   entityId: string;
 }
 
-// TEMPORARY — will be replaced by import from '../utils/graphClustering' in Task 3
-export interface ClusterInfo {
-  id: string;
-  name: string;
-  color: string;
-  nodeIds: Set<string>;
-  centroid: { x: number; y: number };
-}
-
 // --- Animation types (ported from GitNexus) ---
-export type AnimationType = 'pulse' | 'ripple' | 'glow';
+export type AnimationType = keyof typeof ANIMATION_CONFIG;
 
 export interface NodeAnimation {
   type: AnimationType;
@@ -43,6 +37,9 @@ interface GraphStore {
   isComputing: boolean;
   setComputing: (value: boolean) => void;
 
+  showUnused: boolean;
+  detailZoom: boolean;
+  impact: ReturnType<typeof getApiFocus> | null;
   selectedNode: SelectedNode | null;
   setSelectedNode: (node: SelectedNode | null) => void;
 
@@ -73,6 +70,7 @@ interface GraphStore {
 
   // --- Phase 2: Path highlight ---
   pathNodeIds: Set<string>;
+  pathOrder: Map<string, number>;
   setPathNodeIds: (ids: Set<string>) => void;
   clearPath: () => void;
 
@@ -124,13 +122,24 @@ interface GraphStore {
 export const useGraphStore = create<GraphStore>((set, get) => ({
   // Phase 1
   graph: null,
-  setGraph: (graph) => set({ graph }),
+  setGraph: (graph) => set({
+    graph, impact: null, showUnused: false, detailZoom: false, selectedNode: null, hoveredNodeId: null, focusedClusterId: null,
+    selectionHistory: [], selectionHistoryIndex: -1, visibleNodeIds: null,
+    pathNodeIds: new Set(), pathOrder: new Map(), highlightedNodeIds: null, blastRadiusNodeIds: null,
+    animatedNodes: new Map(), searchQuery: '', searchResults: [], activeSearchIndex: 0,
+  }),
 
   isComputing: false,
   setComputing: (value) => set({ isComputing: value }),
 
+  showUnused: false,
+  detailZoom: false,
+  impact: null,
   selectedNode: null,
-  setSelectedNode: (node) => set({ selectedNode: node }),
+  setSelectedNode: (node) => {
+    const graph = get().graph;
+    set({ selectedNode: node, impact: graph && node ? getApiFocus(graph, node.nodeId) : null });
+  },
 
   // Phase 2: Filters
   filters: { ...DEFAULT_FILTERS },
@@ -178,8 +187,11 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
 
   // Phase 2: Path highlight
   pathNodeIds: new Set(),
-  setPathNodeIds: (ids) => set({ pathNodeIds: ids }),
-  clearPath: () => set({ pathNodeIds: new Set() }),
+  pathOrder: new Map(),
+  setPathNodeIds: (ids) => set({
+    pathNodeIds: ids, pathOrder: new Map([...ids].map((id, index) => [id, index])),
+  }),
+  clearPath: () => set({ pathNodeIds: new Set(), pathOrder: new Map() }),
 
   // Phase 2: Visible set
   visibleNodeIds: null,
@@ -208,10 +220,11 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
   animatedNodes: new Map(),
   triggerNodeAnimation: (nodeIds, type) => {
     const now = Date.now();
-    const duration = type === 'pulse' ? 2000 : type === 'ripple' ? 3000 : 4000;
+    const duration = ANIMATION_CONFIG[type].duration;
     set((state) => {
       const next = new Map(state.animatedNodes);
       for (const id of nodeIds) {
+        if (type === 'focus' && next.has(id)) continue;
         next.set(id, { type, startTime: now, duration });
       }
       return { animatedNodes: next };
@@ -219,7 +232,7 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
     setTimeout(() => {
       set((state) => {
         const next = new Map(state.animatedNodes);
-        for (const id of nodeIds) next.delete(id);
+        for (const id of nodeIds) if (next.get(id)?.startTime === now) next.delete(id);
         return { animatedNodes: next };
       });
     }, duration + 100);

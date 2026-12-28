@@ -14,6 +14,7 @@ pub async fn orchestrate_request(
     app: &tauri::AppHandle,
     request_id: &str,
     execution_id: &str,
+    cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
     // Phase: Resolving
     let _ = app.emit(
@@ -23,6 +24,82 @@ pub async fn orchestrate_request(
         },
     );
 
+    let resolved = resolve_request(Some(app), request_id).await?;
+    let config = resolved.config;
+    // Phase: Connecting
+    let _ = app.emit(
+        "request-progress",
+        ExecutionProgress::Connecting {
+            execution_id: execution_id.to_string(),
+            url: config.url.clone(),
+        },
+    );
+
+    // Phase: Sending
+    let _ = app.emit(
+        "request-progress",
+        ExecutionProgress::Sending {
+            execution_id: execution_id.to_string(),
+        },
+    );
+
+    // 6. Execute
+    let result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err("Request cancelled".into()),
+        result = executor::execute(&config) => result,
+    };
+
+    // 7. Post-response hook processing
+    // If the source request has hooks, extract values and update target variables.
+    if let Ok(ref response) = result {
+        let report = process_hooks(
+            Some((app, execution_id)),
+            request_id,
+            resolved.environment_id.as_deref(),
+            response,
+        )
+        .await;
+        if !report.warnings.is_empty() {
+            let _ = app.emit("hook-warning", report.warnings.join("\n"));
+        }
+    }
+
+    match result {
+        Ok(response) => {
+            let _ = app.emit(
+                "request-progress",
+                ExecutionProgress::Complete {
+                    execution_id: execution_id.to_string(),
+                    response,
+                },
+            );
+        }
+        Err(error) => {
+            let _ = app.emit(
+                "request-progress",
+                ExecutionProgress::Error {
+                    execution_id: execution_id.to_string(),
+                    error,
+                },
+            );
+        }
+    }
+
+    Ok(())
+}
+
+pub struct ResolvedRequest {
+    pub config: RequestConfig,
+    pub environment_id: Option<String>,
+    pub environment_name: Option<String>,
+    pub variables_evaluated: usize,
+}
+
+pub async fn resolve_request(
+    app: Option<&tauri::AppHandle>,
+    request_id: &str,
+) -> Result<ResolvedRequest, String> {
     // 1. Fetch request from DB
     let request = db::get_request(request_id)
         .await
@@ -59,8 +136,8 @@ pub async fn orchestrate_request(
         }
 
         // Merge shared headers (collection headers first, request headers override)
-        let shared_headers: Vec<KeyValuePair> =
-            serde_json::from_str(&col.shared_headers).unwrap_or_default();
+        let shared_headers: Vec<KeyValuePair> = serde_json::from_str(&col.shared_headers)
+            .map_err(|e| format!("Invalid shared headers: {e}"))?;
 
         let request_header_keys: std::collections::HashSet<String> = config
             .headers
@@ -90,271 +167,121 @@ pub async fn orchestrate_request(
         .and_then(|c| c.project_id.as_deref())
         .or(request.project_id.as_deref());
 
-    if let Some(pid) = project_id {
-        if let Ok(Some(env)) = db::get_active_environment(pid).await {
-            // Prepend host to URL (always relative)
-            if let Some(ref host) = env.host {
-                let host = host.trim_end_matches('/');
-                if !host.is_empty() {
-                    let path = if config.url.starts_with('/') {
-                        config.url.clone()
-                    } else if config.url.is_empty() {
-                        String::new()
-                    } else {
-                        format!("/{}", config.url)
-                    };
-
-                    // 5. Capture api_path BEFORE prepending host (used for glob matching)
-                    let api_path = path.trim_start_matches('/').to_string();
-
-                    config.url = format!("{}{}", host, path);
-
-                    // 5a. Load full EnvVariable structs and resolve via targeted injection
-                    if let Ok(variables) = db::list_env_variables(&env.id).await {
-                        super::resolver::resolve_and_inject(&mut config, &variables, &api_path);
-                        emit_expired_variable_warnings(app, &variables, &api_path);
-                    }
-                } else {
-                    // No host — api_path is the config url itself
-                    let api_path = config.url.trim_start_matches('/').to_string();
-                    if let Ok(variables) = db::list_env_variables(&env.id).await {
-                        super::resolver::resolve_and_inject(&mut config, &variables, &api_path);
-                        emit_expired_variable_warnings(app, &variables, &api_path);
-                    }
-                }
-            } else {
-                // No host set — api_path is the config url itself
-                let api_path = config.url.trim_start_matches('/').to_string();
-                if let Ok(variables) = db::list_env_variables(&env.id).await {
-                    super::resolver::resolve_and_inject(&mut config, &variables, &api_path);
-                    emit_expired_variable_warnings(app, &variables, &api_path);
-                }
+    let environment = match project_id {
+        Some(pid) => db::get_active_environment(pid)
+            .await
+            .map_err(|e| e.to_string())?,
+        None => None,
+    };
+    let mut variables_evaluated = 0;
+    if let Some(env) = &environment {
+        let api_path = config.url.trim_start_matches('/').to_owned();
+        let host = env
+            .host
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/');
+        if !host.is_empty() {
+            if !config.url.is_empty() && !config.url.starts_with('/') {
+                config.url.insert(0, '/');
             }
+            config.url.insert_str(0, host);
+        }
+        let variables = db::list_env_variables(&env.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        variables_evaluated = variables.len();
+        super::resolver::resolve_and_inject(&mut config, &variables, &api_path);
+        if let Some(app) = app {
+            emit_expired_variable_warnings(app, &variables, &api_path);
         }
     }
+    Ok(ResolvedRequest {
+        config,
+        environment_id: environment.as_ref().map(|env| env.id.clone()),
+        environment_name: environment.map(|env| env.name),
+        variables_evaluated,
+    })
+}
 
-    // Phase: Connecting
-    let _ = app.emit(
-        "request-progress",
-        ExecutionProgress::Connecting {
-            execution_id: execution_id.to_string(),
-            url: config.url.clone(),
-        },
-    );
+#[derive(Default)]
+pub struct HookReport {
+    pub updated: u64,
+    pub warnings: Vec<String>,
+}
 
-    // Phase: Sending
-    let _ = app.emit(
-        "request-progress",
-        ExecutionProgress::Sending {
-            execution_id: execution_id.to_string(),
-        },
-    );
-
-    // 6. Execute
-    let result = executor::execute(&config).await;
-
-    // 7. Post-response hook processing
-    // If the source request has hooks, extract values and update target variables.
-    if let Ok(ref response) = result {
-        process_hooks(app, request_id, response).await;
-    }
-
+fn select_value(result: ExtractionResult, strategy: &str) -> Result<String, &'static str> {
     match result {
-        Ok(response) => {
-            let _ = app.emit(
-                "request-progress",
-                ExecutionProgress::Complete {
-                    execution_id: execution_id.to_string(),
-                    response,
-                },
-            );
-        }
-        Err(error) => {
-            let _ = app.emit(
-                "request-progress",
-                ExecutionProgress::Error {
-                    execution_id: execution_id.to_string(),
-                    error,
-                },
-            );
-        }
-    }
-
-    Ok(())
-}
-
-/// Process post-response hooks: for each enabled hook whose `source_request_id`
-/// matches the request that just executed, extract a value from the response
-/// and update the target variables. Emits a `hook-captured` event on success.
-async fn process_hooks(app: &tauri::AppHandle, request_id: &str, response: &HttpResponse) {
-    // Find all enabled hooks that trigger on this request
-    let hooks = match list_hooks_for_source_request(request_id).await {
-        Ok(h) => h,
-        Err(_) => return,
-    };
-
-    for hook in &hooks {
-        // Extract value from response based on response_location + selector
-        let extraction = match hook.response_location.as_str() {
-            "body" => extractor::extract_from_body(&response.body, &hook.selector),
-            "header" => extractor::extract_from_header(&response.headers, &hook.selector),
-            _ => continue,
-        };
-
-        let captured_value = match extraction {
-            ExtractionResult::Scalar(v) => extractor::apply_template(&hook.value_template, &v),
-            // Array results require user interaction via the picker — skip for now.
-            // The frontend picker flow handles this separately.
-            ExtractionResult::Array(_) => continue,
-            ExtractionResult::NotFound
-            | ExtractionResult::InvalidJson
-            | ExtractionResult::NonScalar => continue,
-        };
-
-        // Load target variable IDs for this hook
-        let target_ids = match db::list_hook_targets(&hook.id).await {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-
-        if target_ids.is_empty() {
-            continue;
-        }
-
-        // Compute expires_at from hook.expires_in
-        let expires_at = hook
-            .expires_in
-            .map(|ms| chrono::Utc::now().timestamp_millis() + ms);
-
-        // Update each target variable
-        let mut updated_count: usize = 0;
-        for target in &target_ids {
-            if db::update_env_variable(
-                &target.variable_id,
-                Some(&captured_value),
-                None,
-                None,
-                Some(expires_at),
-                None,
-                None,
-            )
-            .await
-            .is_ok()
-            {
-                updated_count += 1;
+        ExtractionResult::Scalar(value) => Ok(value),
+        ExtractionResult::Array(values) => {
+            let selected = match strategy {
+                "first" => values.first(),
+                "last" => values.last(),
+                _ => return Err("Multiple values require selection. Choose First or Last for automatic capture."),
+            }.ok_or("Empty array")?;
+            match selected {
+                serde_json::Value::String(s) => Ok(s.clone()),
+                serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                    Ok(selected.to_string())
+                }
+                _ => Err("Expected a scalar array item"),
             }
         }
-
-        // Mark hook as executed
-        let _ = db::update_hook_last_executed(&hook.id).await;
-
-        // Emit hook-captured event
-        let _ = app.emit(
-            "hook-captured",
-            serde_json::json!({
-                "hook_id": hook.id,
-                "source_request_id": hook.source_request_id,
-                "captured_value": captured_value,
-                "target_count": updated_count,
-            }),
-        );
+        ExtractionResult::NotFound => Err("Selector did not match"),
+        ExtractionResult::InvalidJson => Err("Invalid response JSON"),
+        ExtractionResult::NonScalar => Err("Expected a scalar value"),
     }
 }
 
-/// Process post-response hooks without Tauri event emission.
-/// Used by the MCP execute_request path which has no AppHandle.
-/// Returns the number of variables updated across all hooks.
-pub async fn process_hooks_headless(request_id: &str, response: &HttpResponse) -> usize {
-    let hooks = match list_hooks_for_source_request(request_id).await {
-        Ok(h) => h,
-        Err(_) => return 0,
-    };
-
-    let mut total_updated: usize = 0;
-
-    for hook in &hooks {
-        let extraction = match hook.response_location.as_str() {
-            "body" => extractor::extract_from_body(&response.body, &hook.selector),
-            "header" => extractor::extract_from_header(&response.headers, &hook.selector),
-            _ => continue,
-        };
-
-        let captured_value = match extraction {
-            ExtractionResult::Scalar(v) => extractor::apply_template(&hook.value_template, &v),
-            ExtractionResult::Array(_) => continue,
-            ExtractionResult::NotFound
-            | ExtractionResult::InvalidJson
-            | ExtractionResult::NonScalar => continue,
-        };
-
-        let target_ids = match db::list_hook_targets(&hook.id).await {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-
-        if target_ids.is_empty() {
-            continue;
-        }
-
-        let expires_at = hook
-            .expires_in
-            .map(|ms| chrono::Utc::now().timestamp_millis() + ms);
-
-        for target in &target_ids {
-            if db::update_env_variable(
-                &target.variable_id,
-                Some(&captured_value),
-                None,
-                None,
-                Some(expires_at),
-                None,
-                None,
-            )
-            .await
-            .is_ok()
-            {
-                total_updated += 1;
-            }
-        }
-
-        let _ = db::update_hook_last_executed(&hook.id).await;
-    }
-
-    total_updated
-}
-
-/// Query hooks whose source_request_id matches the given request and are enabled.
-async fn list_hooks_for_source_request(
+/// Pin writes to the environment used to send the request, even if the user switches mid-flight.
+pub async fn process_hooks(
+    desktop: Option<(&tauri::AppHandle, &str)>,
     request_id: &str,
-) -> Result<Vec<db::EnvHook>, Box<dyn std::error::Error + Send + Sync>> {
-    let conn = db::get_connection()?.lock().await;
-
-    let mut rows = conn
-        .query(
-            "SELECT id, environment_id, source_request_id, response_location, selector, value_template, expires_in, array_strategy, enabled, last_executed_at, created_at, updated_at FROM env_hooks WHERE source_request_id = ?1 AND enabled = 1",
-            turso::params![request_id],
-        )
-        .await?;
-
-    let mut hooks = Vec::new();
-    while let Some(row) = rows.next().await? {
-        hooks.push(db::EnvHook {
-            id: row.get(0)?,
-            environment_id: row.get(1)?,
-            source_request_id: row.get(2)?,
-            response_location: row.get(3)?,
-            selector: row.get(4)?,
-            value_template: row.get(5)?,
-            expires_in: row.get(6)?,
-            array_strategy: row.get(7)?,
-            enabled: row.get(8)?,
-            last_executed_at: row.get(9)?,
-            created_at: row.get(10)?,
-            updated_at: row.get(11)?,
-        });
+    environment_id: Option<&str>,
+    response: &HttpResponse,
+) -> HookReport {
+    let mut report = HookReport::default();
+    let Some(env) = environment_id else {
+        return report;
+    };
+    let hooks = match db::hooks::enabled_for_request(env, request_id).await {
+        Ok(hooks) => hooks,
+        Err(error) => {
+            report.warnings.push(format!("Cannot load hooks: {error}"));
+            return report;
+        }
+    };
+    for hook in hooks {
+        let result = match hook.response_location.as_str() {
+            "body" => extractor::extract_from_body(&response.body, &hook.selector),
+            "header" => extractor::extract_from_header(&response.headers, &hook.selector),
+            _ => ExtractionResult::NotFound,
+        };
+        let value = match select_value(result, &hook.array_strategy) {
+            Ok(value) => extractor::apply_template(&hook.value_template, &value),
+            Err(reason) => {
+                report.warnings.push(format!("Hook {}: {reason}", hook.id));
+                continue;
+            }
+        };
+        match db::hooks::capture(&hook, &value).await {
+            Ok(count) => {
+                report.updated += count;
+                if let Some((app, execution_id)) = desktop {
+                    let _ = app.emit(
+                        "hook-captured",
+                        serde_json::json!({
+                            "hook_id": hook.id, "source_request_id": request_id,
+                            "execution_id": execution_id, "target_count": count,
+                        }),
+                    );
+                }
+            }
+            Err(error) => report.warnings.push(format!("Hook {}: {error}", hook.id)),
+        }
     }
-
-    Ok(hooks)
+    report
 }
 
 /// Emit a `variable-expired` event for each enabled, path-matched variable
@@ -385,5 +312,18 @@ fn emit_expired_variable_warnings(
                 }),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn automatic_array_selection() {
+        let extract = || extractor::extract_from_body(r#"{"tokens":["a","b"]}"#, "tokens");
+        assert_eq!(select_value(extract(), "first").unwrap(), "a");
+        assert_eq!(select_value(extract(), "last").unwrap(), "b");
+        assert!(select_value(extract(), "pick").is_err());
+        assert!(select_value(ExtractionResult::Array(vec![]), "last").is_err());
     }
 }

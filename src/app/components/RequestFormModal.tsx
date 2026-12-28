@@ -1,19 +1,10 @@
 'use client';
 
+import { methodColor } from './shared/semanticColors';
 import { Modal, Input, Button, Select, App } from 'antd';
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
-
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#34d399',
-  POST: '#fbbf24',
-  PUT: '#60a5fa',
-  DELETE: '#f87171',
-  PATCH: '#c084fc',
-  HEAD: '#22d3ee',
-  OPTIONS: '#a78bfa',
-};
 
 interface RequestFormData {
   name: string;
@@ -52,6 +43,7 @@ export function RequestFormModal({
   onSave,
 }: RequestFormModalProps) {
   const { message } = App.useApp();
+  const formId = useId();
   const [name, setName] = useState('');
   const [method, setMethod] = useState('GET');
   const [url, setUrl] = useState('');
@@ -109,8 +101,9 @@ export function RequestFormModal({
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: '8px 0' }}>
         <div>
-          <label style={labelStyle}>Name</label>
+          <label htmlFor={`${formId}-name`} style={labelStyle}>Name</label>
           <Input
+            id={`${formId}-name`}
             placeholder="Get Users"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -122,14 +115,15 @@ export function RequestFormModal({
 
         <div style={{ display: 'flex', gap: 8 }}>
           <div style={{ width: 120, flexShrink: 0 }}>
-            <label style={labelStyle}>Method</label>
+            <label htmlFor={`${formId}-method`} style={labelStyle}>Method</label>
             <Select
+              id={`${formId}-method`}
               value={method}
               onChange={setMethod}
               style={{ width: '100%' }}
               options={HTTP_METHODS.map((m) => ({
                 label: (
-                  <span style={{ color: METHOD_COLORS[m], fontWeight: 600, fontFamily: 'var(--font-code)' }}>
+                  <span style={{ color: methodColor(m), fontWeight: 600, fontFamily: 'var(--font-code)' }}>
                     {m}
                   </span>
                 ),
@@ -138,8 +132,9 @@ export function RequestFormModal({
             />
           </div>
           <div style={{ flex: 1 }}>
-            <label style={labelStyle}>URL Path</label>
+            <label htmlFor={`${formId}-url-path`} style={labelStyle}>URL Path</label>
             <Input
+              id={`${formId}-url-path`}
               className="input-mono"
               placeholder="/users"
               value={url}

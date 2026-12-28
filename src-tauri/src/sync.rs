@@ -1305,8 +1305,8 @@ async fn upsert_data_model(model: &db::DataModel, project_id: &str) -> Result<bo
     }
 
     conn.execute(
-        "INSERT INTO data_models (id, project_id, name, description, fields, parent_model_id, mixin_model_ids, sort_order, version, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        "INSERT INTO data_models (id, project_id, name, description, fields, parent_model_id, mixin_model_ids, sort_order, version, created_at, updated_at, scan_key, scan_metadata)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(id) DO UPDATE SET
             project_id = excluded.project_id,
             name = excluded.name,
@@ -1316,7 +1316,9 @@ async fn upsert_data_model(model: &db::DataModel, project_id: &str) -> Result<bo
             mixin_model_ids = excluded.mixin_model_ids,
             sort_order = excluded.sort_order,
             version = excluded.version,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            scan_key = excluded.scan_key,
+            scan_metadata = excluded.scan_metadata
          WHERE excluded.version > data_models.version",
         turso::params![
             model.id.clone(),
@@ -1329,7 +1331,9 @@ async fn upsert_data_model(model: &db::DataModel, project_id: &str) -> Result<bo
             model.sort_order,
             model.version,
             model.created_at,
-            model.updated_at
+            model.updated_at,
+            model.scan_key.clone(),
+            model.scan_metadata.clone()
         ],
     )
     .await

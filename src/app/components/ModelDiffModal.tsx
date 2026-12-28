@@ -22,9 +22,9 @@ interface ModelDiffModalProps {
 }
 
 const STATUS_COLORS: Record<FieldDiffStatus, { bg: string; text: string }> = {
-  added: { bg: 'rgba(16, 185, 129, 0.15)', text: 'var(--success)' },
-  removed: { bg: 'rgba(239, 68, 68, 0.15)', text: 'var(--error)' },
-  modified: { bg: 'rgba(245, 158, 11, 0.15)', text: 'var(--warning)' },
+  added: { bg: 'var(--success-subtle)', text: 'var(--success)' },
+  removed: { bg: 'var(--error-subtle)', text: 'var(--error)' },
+  modified: { bg: 'var(--warning-subtle)', text: 'var(--warning)' },
   unchanged: { bg: 'transparent', text: 'var(--text-tertiary)' },
 };
 
@@ -142,9 +142,9 @@ export function ModelDiffModal({ open, onClose, mode }: ModelDiffModalProps) {
     >
       {/* Stats bar */}
       <Flex gap={8} style={{ marginBottom: 12 }}>
-        {stats.added > 0 && <Tag color="green">{stats.added} added</Tag>}
-        {stats.removed > 0 && <Tag color="red">{stats.removed} removed</Tag>}
-        {stats.modified > 0 && <Tag color="orange">{stats.modified} modified</Tag>}
+        {stats.added > 0 && <Tag color="success">{stats.added} added</Tag>}
+        {stats.removed > 0 && <Tag color="error">{stats.removed} removed</Tag>}
+        {stats.modified > 0 && <Tag color="warning">{stats.modified} modified</Tag>}
         <Tag>{stats.unchanged} unchanged</Tag>
         <label style={{ fontSize: 12, color: 'var(--text-tertiary)', marginLeft: 'auto', cursor: 'pointer' }}>
           <input
@@ -235,9 +235,9 @@ export function ModelDiffModal({ open, onClose, mode }: ModelDiffModalProps) {
               </span>
               <Tag
                 color={
-                  entry.status === 'added' ? 'green' :
-                  entry.status === 'removed' ? 'red' :
-                  entry.status === 'modified' ? 'orange' :
+                  entry.status === 'added' ? 'success' :
+                  entry.status === 'removed' ? 'error' :
+                  entry.status === 'modified' ? 'warning' :
                   'default'
                 }
                 style={{ margin: 0 }}

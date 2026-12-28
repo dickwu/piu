@@ -1,5 +1,6 @@
 'use client';
 
+import { methodColor } from '../shared/semanticColors';
 import { Tag, Table, Flex, Divider, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import Markdown from 'react-markdown';
@@ -14,18 +15,6 @@ import { SchemaViewer } from './SchemaViewer';
 import { TryItPanel } from './TryItPanel';
 
 const { Title, Text } = Typography;
-
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#52c41a',
-  POST: '#1677ff',
-  PUT: '#fa8c16',
-  DELETE: '#ff4d4f',
-  PATCH: '#722ed1',
-};
-
-function methodColor(method: string): string {
-  return METHOD_COLORS[method.toUpperCase()] ?? '#8c8c8c';
-}
 
 const PARAM_COLUMNS: ColumnsType<ParameterEntry> = [
   {
@@ -58,7 +47,7 @@ const PARAM_COLUMNS: ColumnsType<ParameterEntry> = [
     key: 'required',
     render: (v: boolean) =>
       v ? (
-        <Tag color="red" style={{ marginInlineEnd: 0 }}>
+        <Tag color="error" style={{ marginInlineEnd: 0 }}>
           required
         </Tag>
       ) : (
@@ -135,8 +124,8 @@ export function EndpointDetail({ spec, path, method }: Props) {
       <Flex align="center" gap={12} style={{ marginBottom: 12 }}>
         <Tag
           style={{
-            color: '#fff',
-            background: methodColor(method),
+            color: methodColor(method),
+            background: 'color-mix(in srgb, currentColor 10%, transparent)',
             border: 'none',
             fontWeight: 700,
             fontSize: 13,

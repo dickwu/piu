@@ -367,3 +367,39 @@ pub async fn update_hook_last_executed(id: &str) -> DbResult<()> {
 
     Ok(())
 }
+
+pub async fn enabled_for_request(environment: &str, request: &str) -> DbResult<Vec<EnvHook>> {
+    let conn = get_connection()?.lock().await;
+    let mut rows = conn.query(
+        &format!("SELECT {HOOK_SELECT} FROM env_hooks WHERE environment_id = ?1 AND source_request_id = ?2 AND enabled = 1 ORDER BY created_at, id"),
+        turso::params![environment, request],
+    ).await?;
+    let mut hooks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        hooks.push(hook_from_row(&row)?);
+    }
+    Ok(hooks)
+}
+
+pub async fn capture(hook: &EnvHook, value: &str) -> DbResult<u64> {
+    let conn = get_connection()?.lock().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let expires = hook
+        .expires_in
+        .map(|ms| now.checked_add(ms).ok_or("Invalid hook expiry"))
+        .transpose()?;
+    let count = conn.execute(
+        "UPDATE env_variables SET value = ?1, expires_at = ?2, updated_at = ?3
+         WHERE environment_id = ?4 AND id IN (SELECT variable_id FROM env_hook_targets WHERE hook_id = ?5)",
+        turso::params![value, expires, now, hook.environment_id.clone(), hook.id.clone()],
+    ).await?;
+    if count == 0 {
+        return Err("No matching target variables".into());
+    }
+    conn.execute(
+        "UPDATE env_hooks SET last_executed_at = ?1, updated_at = ?1 WHERE id = ?2",
+        turso::params![now, hook.id.clone()],
+    )
+    .await?;
+    Ok(count)
+}

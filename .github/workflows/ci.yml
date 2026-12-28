@@ -61,6 +61,12 @@ jobs:
       - name: Install frontend dependencies
         run: bun install
 
+      - name: Lint frontend
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          bun run lint
+          bun run lint:antd
+
       - name: Build Tauri app
         run: bun tauri build ${{ matrix.args }}
         env:

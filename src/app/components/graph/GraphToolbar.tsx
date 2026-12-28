@@ -1,8 +1,11 @@
 'use client';
 
+import { useGraphTheme } from '../../hooks/useGraphTheme';
+import { getApiIndex } from '../../utils/graphImpact';
+
 import { useCallback, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
-import { Input, Flex, Select, Tooltip } from 'antd';
+import { Input, Flex, Tooltip } from 'antd';
 import type { InputRef } from 'antd';
 import {
   LeftOutlined,
@@ -25,26 +28,6 @@ import type { SigmaControls } from '../../hooks/useSigma';
 import type { ClusterInfo } from '../../utils/graphClustering';
 
 // ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-const ENTITY_COLORS: Record<string, string> = {
-  collection: '#fbbf24',
-  request: '#34d399',
-  model: '#4a9eff',
-};
-
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#34d399',
-  POST: '#60a5fa',
-  PUT: '#fbbf24',
-  PATCH: '#a78bfa',
-  DELETE: '#f87171',
-  HEAD: '#94a3b8',
-  OPTIONS: '#94a3b8',
-};
-
-// ---------------------------------------------------------------------------
 // Styles
 // ---------------------------------------------------------------------------
 
@@ -52,15 +35,16 @@ const TOOLBAR_REST: CSSProperties = {
   position: 'absolute',
   top: 12,
   left: 12,
-  right: 12,
+  right: 60,
   zIndex: 20,
   display: 'flex',
   alignItems: 'center',
-  gap: 8,
+  gap: 4,
+  flexWrap: 'wrap',
   padding: '6px 10px',
   borderRadius: 10,
   backdropFilter: 'blur(12px)',
-  opacity: 0.6,
+  opacity: 1,
   transition: 'opacity 0.18s ease, background 0.18s ease',
   pointerEvents: 'auto',
 };
@@ -79,10 +63,11 @@ const FILTER_DOT: CSSProperties = {
 // ---------------------------------------------------------------------------
 
 function ResultDot({ entityType, method }: { entityType: string; method?: string }) {
-  let color: string = ENTITY_COLORS.request;
-  if (entityType === 'collection') color = ENTITY_COLORS.collection;
-  else if (entityType === 'model') color = ENTITY_COLORS.model;
-  else if (method) color = METHOD_COLORS[method.toUpperCase()] ?? ENTITY_COLORS.request;
+  const { entities, methods } = useGraphTheme();
+  let color: string = entities.request;
+  if (entityType === 'collection') color = entities.collection;
+  else if (entityType === 'model') color = entities.model;
+  else if (method) color = methods[method.toUpperCase()] ?? entities.request;
 
   return <span style={{ ...FILTER_DOT, background: color }} />;
 }
@@ -104,11 +89,14 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
   const graph = useGraphStore((s) => s.graph);
   const searchQuery = useGraphStore((s) => s.searchQuery);
   const searchResults = useGraphStore((s) => s.searchResults);
+  const showUnused = useGraphStore(s => s.showUnused);
+  const unused = graph && getApiIndex(graph).unused;
   const activeSearchIndex = useGraphStore((s) => s.activeSearchIndex);
   const filters = useGraphStore((s) => s.filters);
   const selectionHistory = useGraphStore((s) => s.selectionHistory);
   const selectionHistoryIndex = useGraphStore((s) => s.selectionHistoryIndex);
   const clusterMode = useGraphStore((s) => s.clusterMode);
+  const focused = useGraphStore(s => s.focusedClusterId);
   const clusters = useGraphStore((s) => s.clusters);
 
   const setSearchQuery = useGraphStore((s) => s.setSearchQuery);
@@ -118,6 +106,7 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
   const resetFilters = useGraphStore((s) => s.resetFilters);
   const navigateBack = useGraphStore((s) => s.navigateBack);
   const navigateForward = useGraphStore((s) => s.navigateForward);
+  const { entities } = useGraphTheme();
   const graphTheme = useGraphStore((s) => s.graphTheme);
   const toggleGraphTheme = useGraphStore((s) => s.toggleGraphTheme);
 
@@ -132,6 +121,8 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
 
   const handleSearchChange = useCallback(
     (value: string) => {
+      useGraphStore.getState().setBlastRadiusNodeIds(null);
+      useGraphStore.getState().setSelectedNode(null);
       setSearchQuery(value);
       if (!graph || !value.trim()) {
         setSearchResults([]);
@@ -160,16 +151,22 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
       useGraphStore.getState().clearPath();
       useGraphStore.getState().setHighlightedNodeIds(null);
       onQueryResult?.(null);
-      const results = searchNodes(graph, value);
+      const results = searchNodes(graph, value).filter(r => showUnused || !unused?.has(r.nodeId));
       setSearchResults(results);
       setActiveSearchIndex(0);
       setDropdownOpen(results.length > 0);
     },
-    [graph, setSearchQuery, setSearchResults, setActiveSearchIndex, onQueryResult],
+    [graph, showUnused, unused, setSearchQuery, setSearchResults, setActiveSearchIndex, onQueryResult],
   );
 
   const flyToResult = useCallback(
     (result: SearchResult) => {
+      const store = useGraphStore.getState();
+      if (store.clusterMode === 'focus') {
+        store.setFocusedClusterId(null);
+        store.setClusterMode('overview');
+      }
+      setDropdownOpen(false);
       controls.focusNode(result.nodeId);
     },
     [controls],
@@ -206,17 +203,22 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
 
   const handleClusterToggle = useCallback(() => {
     const { clusterMode: current } = useGraphStore.getState();
+    if (current === 'focus') {
+      useGraphStore.getState().setFocusedClusterId(null);
+      controls.resetView();
+    }
     if (current === 'overview') {
       useGraphStore.getState().setClusterMode('off');
     } else {
       useGraphStore.getState().setClusterMode('overview');
     }
-  }, []);
+  }, [controls]);
 
   const handleBackToOverview = useCallback(() => {
     useGraphStore.getState().setClusterMode('overview');
     useGraphStore.getState().setFocusedClusterId(null);
-  }, []);
+    controls.resetView();
+  }, [controls]);
 
   const handleClusterSelect = useCallback(
     (clusterId: string) => {
@@ -230,7 +232,9 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
     [controls],
   );
 
-  const clusterOptions = [...clusters.values()].map((c: ClusterInfo) => ({
+  const clusterOptions = [...clusters.values()]
+    .filter(c => graph?.hasNode(c.id) && graph.getNodeAttribute(c.id, 'entity_type') === 'collection')
+    .sort((a, b) => a.name.localeCompare(b.name)).map((c: ClusterInfo) => ({
     label: c.name,
     value: c.id,
   }));
@@ -239,7 +243,9 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
     (e: KeyboardEvent<HTMLInputElement>) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (e.shiftKey) {
+        if (dropdownOpen && searchResults.length) {
+          flyToResult(searchResults[activeSearchIndex]);
+        } else if (e.shiftKey) {
           cyclePrev();
         } else {
           cycleNext();
@@ -249,7 +255,7 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
         inputRef.current?.blur();
       }
     },
-    [cycleNext, cyclePrev, clearSearch],
+    [cycleNext, cyclePrev, clearSearch, dropdownOpen, searchResults, activeSearchIndex, flyToResult],
   );
 
   const handleResultClick = useCallback(
@@ -278,11 +284,12 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
 
   const iconBtnStyle: CSSProperties = {
     background: 'transparent',
-    border: graphTheme === 'dark' ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(0,0,0,0.1)',
-    color: graphTheme === 'dark' ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.65)',
+    borderWidth: 1, borderStyle: 'solid',
+    borderColor: 'var(--border)',
+    color: 'var(--text-secondary)',
     borderRadius: 6,
     height: 28,
-    minWidth: 28,
+    minWidth: 26,
     padding: '0 6px',
     display: 'flex',
     alignItems: 'center',
@@ -295,14 +302,14 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
   const dividerStyle: CSSProperties = {
     width: 1,
     height: 20,
-    background: graphTheme === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)',
+    background: 'var(--border-hover)',
     flexShrink: 0,
   };
 
   const filterBtnStyle = (active: boolean, color: string): CSSProperties => ({
     ...iconBtnStyle,
-    color: active ? color : (graphTheme === 'dark' ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.3)'),
-    borderColor: active ? `${color}55` : (graphTheme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'),
+    color: active ? color : 'var(--text-tertiary)',
+    borderColor: active ? `${color}55` : 'var(--border)',
     textDecoration: active ? 'none' : 'line-through',
     fontWeight: 600,
     fontSize: 11,
@@ -317,52 +324,49 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
     <div
       style={{
         ...TOOLBAR_REST,
-        ...(hovered ? {
-          opacity: 1,
-          background: graphTheme === 'dark' ? 'rgba(17, 19, 32, 0.88)' : 'rgba(240, 242, 246, 0.92)',
-        } : {
-          background: graphTheme === 'dark' ? 'rgba(17, 19, 32, 0.6)' : 'rgba(240, 242, 246, 0.75)',
-        }),
-        border: graphTheme === 'dark' ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(0,0,0,0.08)',
+        background: hovered ? 'var(--glass-popup)' : 'var(--glass-bar)',
+        border: '1px solid var(--border)',
       }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
+      <style>{'input[data-graph-search]::placeholder { color: currentColor; opacity: 0.62; }'}</style>
       {/* Search section */}
-      <div style={{ position: 'relative', flexShrink: 0 }}>
+      <div style={{ position: 'relative', flex: '1 1 110px', minWidth: 100 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Input
+            aria-label="Search graph"
             ref={inputRef}
             data-graph-search
             size="small"
-            prefix={<SearchOutlined style={{ color: 'rgba(255,255,255,0.35)', fontSize: 12 }} />}
+            prefix={<SearchOutlined style={{ color: 'currentColor', fontSize: 12 }} />}
             suffix={
               searchQuery ? (
                 <CloseOutlined
-                  style={{ color: 'rgba(255,255,255,0.4)', fontSize: 10, cursor: 'pointer' }}
+                  style={{ color: 'var(--text-tertiary)', fontSize: 10, cursor: 'pointer' }}
                   onClick={clearSearch}
                 />
               ) : null
             }
-            placeholder="Search collections, requests, models..."
+            placeholder="Search graph…"
             value={searchQuery}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={handleKeyDown}
             onFocus={() => searchResults.length > 0 && setDropdownOpen(true)}
             onBlur={() => setTimeout(() => setDropdownOpen(false), 150)}
             style={{
-              width: 260,
-              background: graphTheme === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
-              border: graphTheme === 'dark' ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(0,0,0,0.1)',
+              width: '100%', minWidth: 0,
+              background: 'var(--bg-tertiary)',
+              border: '1px solid var(--border)',
               borderRadius: 6,
-              color: graphTheme === 'dark' ? '#e2e8f0' : '#1f2937',
+              color: 'var(--text-primary)',
               fontSize: 12,
               height: 28,
             }}
             variant="borderless"
           />
           {matchLabel && (
-            <span style={{ color: 'rgba(255,255,255,0.45)', fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}>
+            <span style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}>
               {matchLabel}
             </span>
           )}
@@ -377,8 +381,8 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
               left: 0,
               right: 0,
               marginTop: 4,
-              background: 'rgba(17, 19, 32, 0.95)',
-              border: '1px solid rgba(255,255,255,0.12)',
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border)',
               borderRadius: 8,
               padding: 10,
               zIndex: 30,
@@ -386,14 +390,14 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
               maxWidth: 360,
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#fbbf24', marginBottom: 4 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--warning)', marginBottom: 4 }}>
               {queryResult.title}
             </div>
-            <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.65)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
               {queryResult.description}
             </div>
             {queryResult.highlightNodes.length > 0 && (
-              <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)', marginTop: 6 }}>
+              <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 6 }}>
                 {queryResult.highlightNodes.length} nodes highlighted
               </div>
             )}
@@ -408,11 +412,11 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
               top: 'calc(100% + 6px)',
               left: 0,
               right: 0,
-              background: 'rgba(17, 19, 32, 0.96)',
-              border: '1px solid rgba(255,255,255,0.12)',
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border)',
               borderRadius: 8,
               backdropFilter: 'blur(12px)',
-              maxHeight: 240,
+              minWidth: 285, maxHeight: 240,
               overflowY: 'auto',
               zIndex: 30,
             }}
@@ -427,18 +431,18 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
                   gap: 8,
                   padding: '6px 10px',
                   cursor: 'pointer',
-                  background: i === activeSearchIndex ? 'rgba(255,255,255,0.08)' : 'transparent',
+                  background: i === activeSearchIndex ? 'var(--bg-hover)' : 'transparent',
                   borderRadius: i === 0 ? '8px 8px 0 0' : i === searchResults.length - 1 ? '0 0 8px 8px' : 0,
                   fontSize: 12,
-                  color: '#e2e8f0',
+                  color: 'var(--text-primary)',
                   transition: 'background 0.1s',
                 }}
               >
-                <ResultDot entityType={result.entityType} />
+                <ResultDot entityType={result.entityType} method={graph?.getNodeAttribute(result.nodeId, 'properties')?.method} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                   {result.label}
                 </span>
-                <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: 10, flexShrink: 0, textTransform: 'uppercase' }}>
+                <span style={{ color: 'var(--text-tertiary)', fontSize: 10, flexShrink: 0, textTransform: 'uppercase' }}>
                   {result.entityType.slice(0, 1)}
                 </span>
               </div>
@@ -505,35 +509,55 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
       {/* Filter toggles */}
       <Flex align="center" gap={4} style={{ flexShrink: 0 }}>
         <button
-          style={filterBtnStyle(filters.showCollections, ENTITY_COLORS.collection)}
+          style={filterBtnStyle(filters.showCollections, entities.collection)}
           onClick={() => updateFilter('showCollections', !filters.showCollections)}
           title={filters.showCollections ? 'Hide collections' : 'Show collections'}
         >
-          <span style={{ ...FILTER_DOT, background: ENTITY_COLORS.collection, opacity: filters.showCollections ? 1 : 0.3 }} />
+          <span style={{ ...FILTER_DOT, borderRadius: 1, background: entities.collection, opacity: filters.showCollections ? 1 : 0.3 }} />
           C
         </button>
 
         <button
-          style={filterBtnStyle(filters.showRequests, ENTITY_COLORS.request)}
+          style={filterBtnStyle(filters.showRequests, entities.request)}
           onClick={() => updateFilter('showRequests', !filters.showRequests)}
           title={filters.showRequests ? 'Hide requests' : 'Show requests'}
         >
-          <span style={{ ...FILTER_DOT, background: ENTITY_COLORS.request, opacity: filters.showRequests ? 1 : 0.3 }} />
+          <span style={{ ...FILTER_DOT, background: entities.request, opacity: filters.showRequests ? 1 : 0.3 }} />
           R
         </button>
 
         <button
-          style={filterBtnStyle(filters.showModels, ENTITY_COLORS.model)}
+          style={filterBtnStyle(filters.showModels, entities.model)}
           onClick={() => updateFilter('showModels', !filters.showModels)}
           title={filters.showModels ? 'Hide models' : 'Show models'}
         >
-          <span style={{ ...FILTER_DOT, background: ENTITY_COLORS.model, opacity: filters.showModels ? 1 : 0.3 }} />
+          <span style={{ ...FILTER_DOT, borderRadius: 0, transform: 'rotate(45deg)', background: entities.model, opacity: filters.showModels ? 1 : 0.3 }} />
           M
         </button>
 
+        {!!unused?.size && (
+          <button
+            aria-pressed={showUnused}
+            title="Unreferenced models"
+            style={{ ...iconBtnStyle, gap: 5, fontSize: 11, color: showUnused ? 'var(--info)' : iconBtnStyle.color }}
+            onClick={() => {
+              clearSearch();
+              const store = useGraphStore.getState();
+              store.setSelectedNode(null);
+              store.setBlastRadiusNodeIds(null);
+              store.setFocusedClusterId(null);
+              store.setClusterMode('overview');
+              if (!showUnused) updateFilter('showModels', true);
+              useGraphStore.setState({ showUnused: !showUnused });
+              controls.resetView();
+            }}
+          >
+            Unreferenced <b>{unused.size}</b>
+          </button>
+        )}
         {(!filters.showCollections || !filters.showRequests || !filters.showModels) && (
           <button
-            style={{ ...iconBtnStyle, color: 'rgba(255,255,255,0.5)', fontSize: 10 }}
+            style={{ ...iconBtnStyle, color: 'var(--text-tertiary)', fontSize: 10 }}
             onClick={resetFilters}
             title="Reset all filters"
           >
@@ -545,7 +569,7 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
       <div style={dividerStyle} />
 
       {/* Theme toggle */}
-      <Tooltip title={graphTheme === 'dark' ? 'Switch to light mode (T)' : 'Switch to dark mode (T)'}>
+      <Tooltip title={graphTheme === 'dark' ? 'Switch graph to light mode (T)' : 'Switch graph to dark mode (T)'}>
         <button
           onClick={toggleGraphTheme}
           style={{
@@ -565,8 +589,8 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
           <button
             style={{
               ...iconBtnStyle,
-              color: clusterMode !== 'off' ? '#a78bfa' : 'rgba(255,255,255,0.4)',
-              borderColor: clusterMode !== 'off' ? 'rgba(167,139,250,0.5)' : 'rgba(255,255,255,0.1)',
+              color: clusterMode !== 'off' ? 'var(--accent)' : 'var(--text-tertiary)',
+              borderColor: clusterMode !== 'off' ? 'var(--accent-glow)' : 'var(--border)',
               opacity: clusters.size === 0 ? 0.35 : 1,
               cursor: clusters.size === 0 ? 'not-allowed' : 'pointer',
             }}
@@ -581,40 +605,33 @@ export default function GraphToolbar({ controls, onQueryResult }: GraphToolbarPr
           <button
             style={{
               ...iconBtnStyle,
-              color: '#a78bfa',
-              borderColor: 'rgba(167,139,250,0.5)',
+              color: 'var(--accent)',
+              borderColor: 'var(--accent-glow)',
               padding: '0 8px',
               fontSize: 11,
             }}
             onClick={handleBackToOverview}
             title="Back to overview"
           >
-            ← Overview
+            ← All
           </button>
         )}
 
         {clusterMode !== 'off' && clusterOptions.length > 0 && (
-          <Select<string>
-            size="small"
-            placeholder="Jump to cluster..."
-            options={clusterOptions}
-            onChange={(clusterId: string) => {
-              handleClusterSelect(clusterId);
+          <select
+            aria-label="Jump to cluster"
+            value={focused ?? ''}
+            onChange={event => handleClusterSelect(event.target.value)}
+            style={{
+              ...iconBtnStyle, width: 119, display: 'block', fontSize: 12,
+              background: 'var(--bg-surface)',
             }}
-            value={undefined}
-            style={{ width: 150 }}
-            popupMatchSelectWidth={false}
-            styles={{
-              popup: {
-                root: {
-                  background: 'rgba(17,19,32,0.96)',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: 8,
-                  backdropFilter: 'blur(12px)',
-                },
-              },
-            }}
-          />
+          >
+            <option value="" disabled>Jump to cluster…</option>
+            {clusterOptions.map(({ value, label }) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
         )}
       </Flex>
     </div>

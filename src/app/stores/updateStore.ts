@@ -15,7 +15,7 @@ let pendingUpdate: Awaited<
   ReturnType<typeof import('@tauri-apps/plugin-updater').check>
 > = null;
 
-export const useUpdateStore = create<UpdateStore>((set, get) => ({
+export const useUpdateStore = create<UpdateStore>((set) => ({
   status: { state: 'idle' },
   currentVersion: '',
 

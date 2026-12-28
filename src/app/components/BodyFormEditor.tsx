@@ -1,5 +1,6 @@
 'use client';
 
+import { JSON_TYPE_COLORS } from './shared/semanticColors';
 import { Input, Switch, Button, Dropdown } from 'antd';
 import {
   PlusOutlined,
@@ -39,15 +40,6 @@ interface Props {
 const MAX_DEPTH = 4;
 
 // ── Constants ──────────────────────────────────────────
-
-const TYPE_COLORS: Record<string, string> = {
-  string: '#1677ff',
-  number: '#52c41a',
-  boolean: '#722ed1',
-  null: '#8c8c8c',
-  object: '#eb2f96',
-  array: '#fa8c16',
-};
 
 const TYPE_MENU_ITEMS = [
   { key: 'string', icon: <FontSizeOutlined />, label: 'String' },
@@ -105,7 +97,7 @@ function TypeBadge({
   type: JsonType;
   onChange: (t: JsonType) => void;
 }) {
-  const color = TYPE_COLORS[type] ?? '#8c8c8c';
+  const color = JSON_TYPE_COLORS[type] ?? 'var(--text-secondary)';
   return (
     <Dropdown
       trigger={['click']}
@@ -124,7 +116,7 @@ function TypeBadge({
           lineHeight: '18px',
           padding: '0 6px',
           borderRadius: 3,
-          background: `${color}20`,
+          background: 'color-mix(in srgb, currentColor 10%, transparent)',
           color,
           fontWeight: 600,
           userSelect: 'none',
@@ -309,7 +301,7 @@ function ObjectEditor({
             marginTop: 4,
             marginLeft: 6,
             paddingLeft: 10,
-            borderLeft: `2px solid ${TYPE_COLORS.object}40`,
+            borderLeft: `2px solid color-mix(in srgb, ${JSON_TYPE_COLORS.object} 25%, transparent)`,
           }}
         >
           {keys.map((k) => {
@@ -423,7 +415,7 @@ function ArrayEditor({
             marginTop: 4,
             marginLeft: 6,
             paddingLeft: 10,
-            borderLeft: `2px solid ${TYPE_COLORS.array}40`,
+            borderLeft: `2px solid color-mix(in srgb, ${JSON_TYPE_COLORS.array} 25%, transparent)`,
           }}
         >
           {value.map((item, idx) => {
@@ -621,7 +613,7 @@ export function BodyFormEditor({ fields, jsonContent, onChange }: Props) {
               <span
                 style={{
                   fontSize: 10,
-                  color: row.required ? '#ff4d4f' : 'var(--ant-color-text-quaternary)',
+                  color: row.required ? 'var(--error)' : 'var(--ant-color-text-quaternary)',
                   fontWeight: row.required ? 600 : 400,
                   whiteSpace: 'nowrap',
                   flexShrink: 0,

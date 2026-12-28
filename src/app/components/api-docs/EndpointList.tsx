@@ -1,5 +1,6 @@
 'use client';
 
+import { methodColor } from '../shared/semanticColors';
 import { Collapse, Tag, Input, Flex } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useState, useMemo } from 'react';
@@ -9,18 +10,6 @@ import {
   groupOperationsByTag,
   type OperationEntry,
 } from './openapi-utils';
-
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#52c41a',
-  POST: '#1677ff',
-  PUT: '#fa8c16',
-  DELETE: '#ff4d4f',
-  PATCH: '#722ed1',
-};
-
-function methodColor(method: string): string {
-  return METHOD_COLORS[method.toUpperCase()] ?? '#8c8c8c';
-}
 
 interface Props {
   spec: Record<string, unknown>;
@@ -62,8 +51,8 @@ function EndpointRow({ op, isSelected, onSelect }: EndpointRowProps) {
         style={{
           minWidth: 52,
           textAlign: 'center',
-          color: '#fff',
-          background: methodColor(op.method),
+          color: methodColor(op.method),
+          background: 'color-mix(in srgb, currentColor 10%, transparent)',
           border: 'none',
           fontWeight: 600,
           fontSize: 10,

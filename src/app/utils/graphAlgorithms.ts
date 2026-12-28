@@ -1,16 +1,7 @@
 import Graph from 'graphology';
 import louvain from 'graphology-communities-louvain';
 import { bidirectional } from 'graphology-shortest-path/unweighted';
-
-// ---------------------------------------------------------------------------
-// Community palette (12 distinct hues for dark background)
-// ---------------------------------------------------------------------------
-
-const COMMUNITY_PALETTE = [
-  '#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#8b5cf6',
-  '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1',
-  '#14b8a6', '#e11d48',
-];
+import { clusterColors } from './graphThemeConfig';
 
 // ---------------------------------------------------------------------------
 // Louvain community detection
@@ -81,7 +72,7 @@ export function assignCommunities(graph: Graph): CommunityInfo[] {
     .map(([id, size], rank) => ({
       id,
       size,
-      color: COMMUNITY_PALETTE[rank % COMMUNITY_PALETTE.length],
+      color: clusterColors[rank % clusterColors.length],
     }));
 
   // Build stable rank map: raw community ID → palette index
@@ -93,7 +84,7 @@ export function assignCommunities(graph: Graph): CommunityInfo[] {
     const rawId = attrs.community as number;
     const rank = rankMap.get(rawId) ?? 0;
     graph.setNodeAttribute(node, 'community_rank', rank);
-    graph.setNodeAttribute(node, 'community_color', COMMUNITY_PALETTE[rank % COMMUNITY_PALETTE.length]);
+    graph.setNodeAttribute(node, 'community_color', clusterColors[rank % clusterColors.length]);
   });
 
   // Generate summaries for each community (after node attributes are assigned)
@@ -278,4 +269,35 @@ export function findShortestPath(graph: Graph, source: string, target: string): 
   } catch {
     return null;
   }
+}
+
+// Prefer directed routes. For interactive traces between sibling requests,
+// also allow walking back through their shared collection.
+export function traceConnection(graph: Graph, source: string, target: string): string[] | null {
+  if (!graph.hasNode(source) || !graph.hasNode(target)) return null;
+  const directed = findShortestPath(graph, source, target);
+  if (directed) return directed;
+  const parent = new Map<string, string>([[source, source]]);
+  for (const id of parent.keys()) {
+    if (id === target) {
+      const path = [target];
+      let current = target;
+      while (current !== source) {
+        current = parent.get(current)!;
+        path.push(current);
+      }
+      return path.reverse();
+    }
+    graph.forEachNeighbor(id, next => {
+      if (!parent.has(next)) parent.set(next, id);
+    });
+  }
+  return null;
+}
+
+// Dependents point to what they use. A visited set also bounds recursive models.
+export function blastRadius(graph: Graph, node: string): Set<string> {
+  const affected = new Set([node]);
+  for (const id of affected) graph.forEachInNeighbor(id, parent => affected.add(parent));
+  return affected;
 }

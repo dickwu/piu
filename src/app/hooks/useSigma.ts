@@ -1,44 +1,16 @@
-// src/app/hooks/useSigma.ts
-// Core rendering hook: owns Sigma lifecycle, layout, reducers, camera, events.
-
-import { useEffect, useRef, useCallback, type RefObject } from 'react'
+import { getApiIndex } from '../utils/graphImpact'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import Sigma from 'sigma'
-import { NodeCircleProgram } from 'sigma/rendering'
-import EdgeCurveProgram from '@sigma/edge-curve'
-import FA2LayoutSupervisor from 'graphology-layout-forceatlas2/worker'
-import { inferSettings } from 'graphology-layout-forceatlas2'
-import noverlap from 'graphology-layout-noverlap'
-import type Graph from 'graphology'
-import type { Attributes } from 'graphology-types'
-import type { NodeDisplayData, EdgeDisplayData } from 'sigma/types'
+import type { NodeReducer, EdgeReducer } from 'sigma/types'
 import { invoke } from '@tauri-apps/api/core'
-
-import { useGraphStore, type NodeAnimation } from '../stores/graphStore'
-import {
-  ANIMATION_CONFIG,
-  NODE_SIZE,
-  DIM_AMOUNT,
-  EDGE_WIDTH,
-  PATH_HIGHLIGHT_COLOR,
-  CAMERA,
-  FA2_TIMEOUT_MS,
-  FA2_SCALING_MULTIPLIER,
-  FA2_GRAVITY_MULTIPLIER,
-  NOVERLAP_MAX_ITERATIONS,
-  NOVERLAP_MARGIN,
-} from '../utils/graphConstants'
-import { dimColor, brightenColor } from '../utils/graphColorUtils'
+import { useGraphStore } from '../stores/graphStore'
+import { ANIMATION_CONFIG, CAMERA } from '../utils/graphConstants'
+import { graphPrimitives, graphStyles } from '../utils/graphSigmaStyles'
 import { getGraphTheme } from '../utils/graphThemeConfig'
-import {
-  seedRandomPositions,
-  hasCachedPositions,
-  extractPositionsForSave,
-} from '../utils/graphDataTransform'
-import { spreadClusters } from '../utils/graphClustering'
-
-// ---------------------------------------------------------------------------
-// Return type
-// ---------------------------------------------------------------------------
+import { extractPositionsForSave } from '../utils/graphDataTransform'
+import { computeClusters } from '../utils/graphClustering'
+import { blastRadius, traceConnection } from '../utils/graphAlgorithms'
+import { runLayout } from '../utils/graphLayout'
 
 export interface SigmaControls {
   zoomIn: () => void
@@ -50,769 +22,319 @@ export interface SigmaControls {
   sigmaRef: RefObject<Sigma | null>
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+const state = useGraphStore.getState
+type State = ReturnType<typeof state>
 
-function getNeighborSet(graph: Graph, nodeId: string): Set<string> {
-  const neighbors = new Set<string>()
-  try {
-    graph.forEachNeighbor(nodeId, (neighbor) => {
-      neighbors.add(neighbor)
-    })
-  } catch {
-    // node may not exist
+function visible(s: State, id: string) {
+  if (s.visibleNodeIds && !s.visibleNodeIds.has(id)) return false
+  if (!s.showUnused && s.graph && getApiIndex(s.graph).unused.has(id)) return false
+  if (s.impact?.nodes.has(id) || s.pathNodeIds.has(id) || s.blastRadiusNodeIds?.has(id)) return true
+  return s.clusterMode !== 'focus' || !s.focusedClusterId || s.clusters.get(s.focusedClusterId)?.nodeIds.has(id)
+}
+
+const nodeReducer: NodeReducer = (id, _display, attrs, _node, _stage, graph) => {
+  const s = state()
+  if (!visible(s, id)) return { visibility: 'hidden' }
+  const selected = s.selectedNode?.nodeId
+  const hovered = s.hoveredNodeId
+  const active = id === selected || (!selected && id === hovered)
+  const path = s.pathNodeIds.has(id)
+  const blast = s.blastRadiusNodeIds?.has(id)
+  const found = s.highlightedNodeIds?.has(id)
+  const tracing = s.pathNodeIds.size || s.blastRadiusNodeIds || s.highlightedNodeIds
+  const neighbor = !tracing && (selected ? s.impact?.nodes.has(id) : hovered && graph.areNeighbors(hovered, id))
+  const bright = active || path || blast || found || neighbor
+  const muted = !bright && !!(selected || hovered || tracing)
+  const depth = active ? 'selected' : bright ? 'topNodes' : muted ? 'mutedNodes' : 'nodes'
+  const theme = getGraphTheme(s.graphTheme)
+  const collection = attrs.entity_type === 'collection'
+  const model = attrs.entity_type === 'model'
+  const count = model && s.graph ? getApiIndex(s.graph).owners.get(id)?.size : undefined
+  const dedicated = count === 1
+  if (dedicated && (!bright || (s.selectedNode?.entityType === 'collection' && !tracing)) && !s.detailZoom && s.filters.showRequests) return { visibility: 'hidden' }
+  const method = String(attrs.properties?.method ?? 'GET').toUpperCase()
+  const base = collection ? theme.entities.collection : model ? theme.entities.model
+    : theme.methods[method] ?? theme.entities.request
+  const color = path ? theme.accent : blast ? theme.blast : found ? theme.found : base
+  const size = collection ? 8 + 3 * attrs.centrality : dedicated ? 2.5 : model ?
+    (count ? Math.min(8, 4 + Math.log2(count) * 0.6) : 3) : 4
+  const anim = s.animatedNodes.get(id)
+  let scale = active ? 1.45 : bright ? 1.14 : muted ? 0.78 : 1
+  if (anim) {
+    const config = ANIMATION_CONFIG[anim.type]
+    const t = Math.min(1, (Date.now() - anim.startTime) / config.duration)
+    if (anim.type === 'focus') {
+      if (active) scale -= 0.45 * (1 - t) ** 3
+    } else {
+      scale *= 1 + 0.3 * Math.sin(t * Math.PI * 2 * config.oscillation) * (1 - t)
+    }
   }
-  return neighbors
+  return {
+    ...(!tracing && s.impact?.positions.get(id)),
+    color, size: size * scale, opacity: muted ? 0.09 : dedicated && !bright ? 0.68 : 1,
+    depth, labelDepth: depth, zIndex: id === hovered ? 5 : id === selected ? 4 : bright ? 3 : collection ? 2 : 1,
+    backdropVisibility: active ? 'visible' : 'hidden',
+    highlighted: active,
+  }
 }
 
-function computeAnimationScale(anim: NodeAnimation): number {
-  const config = ANIMATION_CONFIG[anim.type]
-  const elapsed = Date.now() - anim.startTime
-  const progress = Math.min(elapsed / config.duration, 1)
-  const sine = Math.sin(progress * Math.PI * 2 * config.oscillation)
-  return config.baseScale + sine * 0.3 * (1 - progress)
+const edgeReducer: EdgeReducer = (edge, _display, attrs, _edge, _stage, graph) => {
+  const s = state()
+  const [a, b] = graph.extremities(edge)
+  if (!s.visibleEdgeTypes.has(attrs.edge_type) || !visible(s, a) || !visible(s, b)) return { visibility: 'hidden' }
+  const selected = s.selectedNode?.nodeId
+  const largeImpact = selected && (s.impact?.nodes.size ?? 0) > 50
+  const hover = s.hoveredNodeId
+  const hit = (id: string) => s.highlightedNodeIds?.has(id) || s.blastRadiusNodeIds?.has(id)
+  const start = s.pathOrder.get(a)
+  const end = s.pathOrder.get(b)
+  const path = start !== undefined && end !== undefined && Math.abs(start - end) === 1
+  const tracing = s.pathNodeIds.size || s.highlightedNodeIds || s.blastRadiusNodeIds
+  const bright = path || (hit(a) && hit(b)) || (!tracing && (selected ? s.impact?.edges.has(edge) : a === hover || b === hover))
+  const muted = !bright && !!(tracing || selected || hover)
+  const contains = attrs.edge_type === 'col-request'
+  if (!bright && (!contains || muted)) {
+    const short = s.detailZoom && s.graph && getApiIndex(s.graph).owners.get(b)?.size === 1
+    if (muted || !short) return { visibility: 'hidden' }
+  }
+  if (!contains && !s.detailZoom && !tracing && s.selectedNode?.entityType === 'collection') return { visibility: 'hidden' }
+  const theme = getGraphTheme(s.graphTheme)
+  const color = contains && bright ? theme.entities.collection : theme.edges[attrs.edge_type as keyof typeof theme.edges] ?? attrs.color
+  return {
+    color: path ? theme.accent : bright && s.blastRadiusNodeIds ? theme.blast : color,
+    size: bright && !largeImpact ? 2 : 0.8,
+    opacity: bright ? (largeImpact ? 0.64 : contains && a === hover ? 0.2 : 0.98) : contains ? 0.22 : 0.65,
+    depth: bright ? 'topEdges' : muted ? 'mutedEdges' : 'edges', zIndex: path ? 2 : bright ? 1 : 0,
+  }
 }
 
-// ---------------------------------------------------------------------------
-// Hook
-// ---------------------------------------------------------------------------
+// Measure the requested bounds at ratio 1 with Sigma's actual projection.
+// Camera positions are framed coordinates, not raw Graphology positions.
+function fit(sigma: Sigma, ids: Iterable<string>, duration: number, horizontalMargin = 58, panel = 0) {
+  const graph = sigma.getGraph()
+  const { width, height } = sigma.getDimensions()
+  const impact = state().impact
+  const positions = panel && ids === impact?.nodes ? impact.positions : undefined
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+  for (const id of ids) {
+    if (!graph.hasNode(id)) continue
+    const { x, y } = positions?.get(id) ?? graph.getNodeAttributes(id)
+    left = Math.min(left, x)
+    right = Math.max(right, x)
+    top = Math.min(top, y)
+    bottom = Math.max(bottom, y)
+  }
+  if (!Number.isFinite(left)) return
+  const center = sigma.graphToFramedGraph({ x: (left + right) / 2, y: (top + bottom) / 2 })
+  const cameraState = { ...center, ratio: 1, angle: 0 }
+  const corner = sigma.graphToViewport({ x: right, y: bottom }, { cameraState })
+  const ratio = Math.max(panel ? 0.085 : CAMERA.focusRatio,
+    Math.abs(2 * corner.x - width) / Math.max(1, width - panel - 2 * horizontalMargin),
+    Math.abs(2 * corner.y - height) / Math.max(1, height - 190))
+  const target = { ...cameraState, ratio }
+  if (panel) {
+    const offset = sigma.viewportToFramedGraph({ x: (width + panel) / 2, y: height / 2 }, { cameraState: target })
+    target.x = offset.x
+  }
+  if (duration) void sigma.getCamera().animate(target, { duration })
+  else sigma.getCamera().setState(target)
+}
 
-export function useSigmaGraph(
-  containerRef: RefObject<HTMLDivElement | null>,
-  projectId: string | null,
-): SigmaControls {
+export function useSigmaGraph(containerRef: RefObject<HTMLDivElement | null>, projectId: string | null): SigmaControls {
   const sigmaRef = useRef<Sigma | null>(null)
-  const fa2Ref = useRef<FA2LayoutSupervisor | null>(null)
-  const fa2TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const animFrameRef = useRef<number | null>(null)
-
-  // -------------------------------------------------------------------------
-  // Store selectors — subscribe to individual fields to avoid excess re-renders
-  // -------------------------------------------------------------------------
-  const graph = useGraphStore((s) => s.graph)
-  const selectedNode = useGraphStore((s) => s.selectedNode)
-  const hoveredNodeId = useGraphStore((s) => s.hoveredNodeId)
-  const filters = useGraphStore((s) => s.filters)
-  const visibleNodeIds = useGraphStore((s) => s.visibleNodeIds)
-  const visibleEdgeTypes = useGraphStore((s) => s.visibleEdgeTypes)
-  const pathNodeIds = useGraphStore((s) => s.pathNodeIds)
-  const highlightedNodeIds = useGraphStore((s) => s.highlightedNodeIds)
-  const blastRadiusNodeIds = useGraphStore((s) => s.blastRadiusNodeIds)
-  const animatedNodes = useGraphStore((s) => s.animatedNodes)
-  const clusterMode = useGraphStore((s) => s.clusterMode)
-  const clusters = useGraphStore((s) => s.clusters)
-  const focusedClusterId = useGraphStore((s) => s.focusedClusterId)
-  const graphTheme = useGraphStore((s) => s.graphTheme)
-  const communities = useGraphStore((s) => s.communities)
-
-  // Store actions (stable references from Zustand)
-  const setSelectedNode = useGraphStore((s) => s.setSelectedNode)
-  const setHoveredNodeId = useGraphStore((s) => s.setHoveredNodeId)
-  const pushSelection = useGraphStore((s) => s.pushSelection)
-  const setGraphError = useGraphStore((s) => s.setGraphError)
-  const setComputing = useGraphStore((s) => s.setComputing)
-  const setClusters = useGraphStore((s) => s.setClusters)
-
-  // -------------------------------------------------------------------------
-  // Refs that hold latest values (for use inside callbacks without re-renders)
-  // -------------------------------------------------------------------------
-  const stateRef = useRef({
-    graph,
-    selectedNode,
-    hoveredNodeId,
-    filters,
-    visibleNodeIds,
-    visibleEdgeTypes,
-    pathNodeIds,
-    highlightedNodeIds,
-    blastRadiusNodeIds,
-    animatedNodes,
-    clusterMode,
-    clusters,
-    focusedClusterId,
-    graphTheme,
-    communities,
-  })
-
-  // Keep stateRef in sync
-  useEffect(() => {
-    stateRef.current = {
-      graph,
-      selectedNode,
-      hoveredNodeId,
-      filters,
-      visibleNodeIds,
-      visibleEdgeTypes,
-      pathNodeIds,
-      highlightedNodeIds,
-      blastRadiusNodeIds,
-      animatedNodes,
-      clusterMode,
-      clusters,
-      focusedClusterId,
-      graphTheme,
-      communities,
-    }
-  })
-
-  // -------------------------------------------------------------------------
-  // Node reducer
-  // -------------------------------------------------------------------------
-  const nodeReducer = useCallback(
-    (node: string, data: Attributes): Partial<NodeDisplayData> => {
-      const s = stateRef.current
-      const theme = getGraphTheme(s.graphTheme)
-      const baseColor = (data.color as string) ?? theme.nodeColor
-      const baseSize = (data.size as number) ?? 3
-      const label = (data.label as string) ?? null
-      const entityType = data.entity_type as string | undefined
-
-      // 1. Hidden — entity type filters + visibleNodeIds
-      if (entityType === 'collection' && !s.filters.showCollections) {
-        return { ...data, label, color: baseColor, size: baseSize, hidden: true }
-      }
-      if (entityType === 'request' && !s.filters.showRequests) {
-        return { ...data, label, color: baseColor, size: baseSize, hidden: true }
-      }
-      if (entityType === 'model' && !s.filters.showModels) {
-        return { ...data, label, color: baseColor, size: baseSize, hidden: true }
-      }
-      if (s.visibleNodeIds !== null && !s.visibleNodeIds.has(node)) {
-        return { ...data, label, color: baseColor, size: baseSize, hidden: true }
-      }
-
-      // 2. Animation — sine oscillation on size, override color
-      const anim = s.animatedNodes.get(node)
-      if (anim) {
-        const scale = computeAnimationScale(anim)
-        const animColor = ANIMATION_CONFIG[anim.type].color
-        return { ...data, label, color: animColor, size: baseSize * scale, hidden: false }
-      }
-
-      // 3. Cluster focus — show only focused cluster members
-      if (s.clusterMode === 'focus' && s.focusedClusterId) {
-        const cluster = s.clusters.get(s.focusedClusterId)
-        if (cluster && !cluster.nodeIds.has(node)) {
-          return { ...data, label, color: baseColor, size: baseSize, hidden: true }
-        }
-      }
-
-      // 4. Path highlight
-      if (s.pathNodeIds.size > 0) {
-        if (s.pathNodeIds.has(node)) {
-          return {
-            ...data,
-            label,
-            color: PATH_HIGHLIGHT_COLOR,
-            size: baseSize * NODE_SIZE.pathHighlight,
-            hidden: false,
-          }
-        }
-        return {
-          ...data,
-          label,
-          color: dimColor(baseColor, DIM_AMOUNT.selection, s.graphTheme),
-          size: baseSize * NODE_SIZE.dimmed.selection,
-          hidden: false,
-        }
-      }
-
-      // 5. Blast radius
-      if (s.blastRadiusNodeIds) {
-        if (s.blastRadiusNodeIds.has(node)) {
-          return {
-            ...data,
-            label,
-            color: '#ef4444',
-            size: baseSize * NODE_SIZE.blastRadius,
-            hidden: false,
-          }
-        }
-        if (s.highlightedNodeIds && s.highlightedNodeIds.has(node)) {
-          return {
-            ...data,
-            label,
-            color: '#06b6d4',
-            size: baseSize * NODE_SIZE.blastHighlight,
-            hidden: false,
-          }
-        }
-        return {
-          ...data,
-          label,
-          color: dimColor(baseColor, DIM_AMOUNT.blastRadius, s.graphTheme),
-          size: baseSize * NODE_SIZE.dimmed.blastRadius,
-          hidden: false,
-        }
-      }
-
-      // 6. Highlight (no blast)
-      if (s.highlightedNodeIds) {
-        if (s.highlightedNodeIds.has(node)) {
-          return {
-            ...data,
-            label,
-            color: '#06b6d4',
-            size: baseSize * NODE_SIZE.highlight,
-            hidden: false,
-          }
-        }
-        return {
-          ...data,
-          label,
-          color: dimColor(baseColor, DIM_AMOUNT.highlight, s.graphTheme),
-          size: baseSize * NODE_SIZE.dimmed.highlight,
-          hidden: false,
-        }
-      }
-
-      // 7. Selection
-      if (s.selectedNode) {
-        const selId = s.selectedNode.nodeId
-        if (node === selId) {
-          return {
-            ...data,
-            label,
-            color: baseColor,
-            size: baseSize * NODE_SIZE.selected,
-            hidden: false,
-            highlighted: true,
-          }
-        }
-        const g = s.graph
-        if (g) {
-          const neighbors = getNeighborSet(g, selId)
-          if (neighbors.has(node)) {
-            return {
-              ...data,
-              label,
-              color: baseColor,
-              size: baseSize * NODE_SIZE.selectedNeighbor,
-              hidden: false,
-            }
-          }
-        }
-        return {
-          ...data,
-          label,
-          color: dimColor(baseColor, DIM_AMOUNT.selection, s.graphTheme),
-          size: baseSize * NODE_SIZE.dimmed.selection,
-          hidden: false,
-        }
-      }
-
-      // 8. Overview — override color to community color
-      if (s.clusterMode === 'overview') {
-        const communityColor = (data.community_color as string) ?? baseColor
-        return {
-          ...data,
-          label,
-          color: communityColor,
-          size: baseSize * NODE_SIZE.overviewScale,
-          hidden: false,
-        }
-      }
-
-      // 9. Default
-      return { ...data, label, color: baseColor, size: baseSize, hidden: false }
-    },
-    [], // all state is read from stateRef
-  )
-
-  // -------------------------------------------------------------------------
-  // Edge reducer
-  // -------------------------------------------------------------------------
-  const edgeReducer = useCallback(
-    (edge: string, data: Attributes): Partial<EdgeDisplayData> => {
-      const s = stateRef.current
-      const g = s.graph
-      if (!g) return { ...data, hidden: true }
-
-      const baseColor = (data.color as string) ?? '#555'
-      const baseWidth = (data.width as number) ?? 1
-      const edgeType = data.edge_type as string | undefined
-
-      let source: string
-      let target: string
-      try {
-        source = g.source(edge)
-        target = g.target(edge)
-      } catch {
-        return { ...data, hidden: true }
-      }
-
-      // 1. Type filter
-      if (edgeType && !s.visibleEdgeTypes.has(edgeType)) {
-        return { ...data, hidden: true }
-      }
-
-      // 2. Cluster focus — hide cross-cluster edges
-      if (s.clusterMode === 'focus' && s.focusedClusterId) {
-        const cluster = s.clusters.get(s.focusedClusterId)
-        if (cluster && (!cluster.nodeIds.has(source) || !cluster.nodeIds.has(target))) {
-          return { ...data, hidden: true }
-        }
-      }
-
-      // 3. Path highlight — edges between consecutive path nodes
-      if (s.pathNodeIds.size > 0) {
-        if (s.pathNodeIds.has(source) && s.pathNodeIds.has(target)) {
-          return {
-            ...data,
-            color: PATH_HIGHLIGHT_COLOR,
-            size: baseWidth * EDGE_WIDTH.pathHighlight,
-            hidden: false,
-          }
-        }
-        return {
-          ...data,
-          color: dimColor(baseColor, EDGE_WIDTH.highlightNeither, s.graphTheme),
-          size: baseWidth * EDGE_WIDTH.highlightNeither,
-          hidden: false,
-        }
-      }
-
-      // 4. Highlight / blast radius
-      if (s.highlightedNodeIds || s.blastRadiusNodeIds) {
-        const combined = new Set<string>()
-        if (s.highlightedNodeIds) {
-          for (const id of s.highlightedNodeIds) combined.add(id)
-        }
-        if (s.blastRadiusNodeIds) {
-          for (const id of s.blastRadiusNodeIds) combined.add(id)
-        }
-
-        const srcIn = combined.has(source)
-        const tgtIn = combined.has(target)
-
-        if (srcIn && tgtIn) {
-          return {
-            ...data,
-            color: brightenColor(baseColor, 1.5),
-            size: baseWidth * EDGE_WIDTH.highlightBoth,
-            hidden: false,
-          }
-        }
-        if (srcIn || tgtIn) {
-          return {
-            ...data,
-            color: dimColor('#06b6d4', 0.5, s.graphTheme),
-            size: baseWidth * EDGE_WIDTH.highlightOne,
-            hidden: false,
-          }
-        }
-        return {
-          ...data,
-          color: dimColor(baseColor, EDGE_WIDTH.highlightNeither, s.graphTheme),
-          size: baseWidth * EDGE_WIDTH.highlightNeither,
-          hidden: false,
-        }
-      }
-
-      // 5. Selection
-      if (s.selectedNode) {
-        const selId = s.selectedNode.nodeId
-        if (source === selId || target === selId) {
-          return {
-            ...data,
-            color: brightenColor(baseColor, 1.5),
-            size: baseWidth * EDGE_WIDTH.selectionConnected,
-            hidden: false,
-          }
-        }
-        return {
-          ...data,
-          color: dimColor(baseColor, EDGE_WIDTH.selectionDisconnected, s.graphTheme),
-          size: baseWidth * EDGE_WIDTH.selectionDisconnected,
-          hidden: false,
-        }
-      }
-
-      // Default
-      return { ...data, color: baseColor, size: baseWidth, hidden: false }
-    },
-    [],
-  )
-
-  // -------------------------------------------------------------------------
-  // Animation loop — runs while animatedNodes is non-empty
-  // -------------------------------------------------------------------------
-  useEffect(() => {
-    const sigma = sigmaRef.current
-    if (!sigma) return
-
-    if (animatedNodes.size === 0) {
-      // Stop loop
-      if (animFrameRef.current !== null) {
-        cancelAnimationFrame(animFrameRef.current)
-        animFrameRef.current = null
-      }
-      return
-    }
-
-    // Start loop if not already running
-    if (animFrameRef.current !== null) return
-
-    const tick = () => {
-      const s = sigmaRef.current
-      if (s) {
-        s.refresh()
-      }
-      const current = useGraphStore.getState().animatedNodes
-      if (current.size > 0) {
-        animFrameRef.current = requestAnimationFrame(tick)
-      } else {
-        animFrameRef.current = null
-      }
-    }
-    animFrameRef.current = requestAnimationFrame(tick)
-
-    return () => {
-      if (animFrameRef.current !== null) {
-        cancelAnimationFrame(animFrameRef.current)
-        animFrameRef.current = null
-      }
-    }
-  }, [animatedNodes])
-
-  // -------------------------------------------------------------------------
-  // Sigma init + destroy
-  // -------------------------------------------------------------------------
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container || !graph) return
-
-    // Tear down previous instance
-    if (fa2Ref.current) {
-      try { fa2Ref.current.kill() } catch { /* already killed */ }
-      fa2Ref.current = null
-    }
-    if (fa2TimerRef.current) {
-      clearTimeout(fa2TimerRef.current)
-      fa2TimerRef.current = null
-    }
-    if (sigmaRef.current) {
-      try { sigmaRef.current.kill() } catch { /* already killed */ }
-      sigmaRef.current = null
-    }
-
-    // Seed random positions if no cached ones
-    if (!hasCachedPositions(graph)) {
-      seedRandomPositions(graph)
-    }
-
-    // Create Sigma instance
-    const theme = getGraphTheme(graphTheme)
-    let sigma: Sigma
-    try {
-      sigma = new Sigma(graph, container, {
-        defaultNodeType: 'circle',
-        defaultEdgeType: 'curve',
-        nodeProgramClasses: {
-          circle: NodeCircleProgram,
-        },
-        edgeProgramClasses: {
-          curve: EdgeCurveProgram,
-        },
-        nodeReducer,
-        edgeReducer,
-        renderLabels: true,
-        labelColor: { color: theme.labelColor },
-        labelSize: 12,
-        labelFont: 'Inter, system-ui, sans-serif',
-        defaultNodeColor: theme.nodeColor,
-        defaultEdgeColor: theme.edgeColor,
-        minCameraRatio: CAMERA.minRatio,
-        maxCameraRatio: CAMERA.maxRatio,
-        zIndex: true,
-        allowInvalidContainer: true,
-      })
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to initialize graph renderer'
-      setGraphError(message)
-      return
-    }
-
-    sigmaRef.current = sigma
-
-    // --- Events ---
-    sigma.on('clickNode', ({ node }) => {
-      const g = useGraphStore.getState().graph
-      if (!g) return
-      try {
-        const attrs = g.getNodeAttributes(node)
-        setSelectedNode({
-          nodeId: node,
-          entityType: (attrs.entity_type as 'collection' | 'request' | 'model') ?? 'request',
-          entityId: (attrs.entity_id as string) ?? node,
-        })
-        pushSelection(node)
-      } catch {
-        // node not found
-      }
-    })
-
-    sigma.on('clickStage', () => {
-      setSelectedNode(null)
-    })
-
-    sigma.on('enterNode', ({ node }) => {
-      setHoveredNodeId(node)
-    })
-
-    sigma.on('leaveNode', () => {
-      setHoveredNodeId(null)
-    })
-
-    // --- ForceAtlas2 Layout ---
-    setComputing(true)
-
-    const fa2Settings = inferSettings(graph)
-    const supervisor = new FA2LayoutSupervisor(graph, {
-      settings: {
-        ...fa2Settings,
-        scalingRatio: (fa2Settings.scalingRatio ?? 1) * FA2_SCALING_MULTIPLIER,
-        gravity: (fa2Settings.gravity ?? 1) * FA2_GRAVITY_MULTIPLIER,
-      },
-    })
-
-    fa2Ref.current = supervisor
-    supervisor.start()
-
-    // Stop FA2 after timeout, run post-layout steps
-    fa2TimerRef.current = setTimeout(() => {
-      try {
-        supervisor.stop()
-      } catch {
-        // supervisor may already be killed
-      }
-
-      // Run noverlap to remove node overlap
-      try {
-        noverlap.assign(graph, {
-          maxIterations: NOVERLAP_MAX_ITERATIONS,
-          settings: { margin: NOVERLAP_MARGIN },
-        })
-      } catch {
-        // non-critical
-      }
-
-      // Spread clusters AFTER layout
-      const currentClusters = useGraphStore.getState().clusters
-      if (currentClusters.size > 0) {
-        const updated = spreadClusters(graph, currentClusters)
-        setClusters(updated)
-      }
-
-      // Save positions to SQLite
-      if (projectId) {
-        const positions = extractPositionsForSave(graph)
-        invoke('save_graph_positions', { positions }).catch(() => {
-          // Position save is non-critical
-        })
-      }
-
-      setComputing(false)
-      sigma.refresh()
-    }, FA2_TIMEOUT_MS)
-
-    // --- Cleanup ---
-    return () => {
-      // Kill FA2 first to stop writes to graph
-      if (fa2TimerRef.current) {
-        clearTimeout(fa2TimerRef.current)
-        fa2TimerRef.current = null
-      }
-      if (fa2Ref.current) {
-        try { fa2Ref.current.kill() } catch { /* already killed */ }
-        fa2Ref.current = null
-      }
-
-      // Cancel animation frame
-      if (animFrameRef.current !== null) {
-        cancelAnimationFrame(animFrameRef.current)
-        animFrameRef.current = null
-      }
-
-      // Kill Sigma
-      if (sigmaRef.current) {
-        try { sigmaRef.current.kill() } catch { /* already killed */ }
-        sigmaRef.current = null
-      }
-    }
-  }, [graph, containerRef, graphTheme, nodeReducer, edgeReducer, projectId, setGraphError, setComputing, setSelectedNode, pushSelection, setHoveredNodeId, setClusters])
-
-  // -------------------------------------------------------------------------
-  // Refresh Sigma when visual state changes (triggers reducers)
-  // -------------------------------------------------------------------------
-  useEffect(() => {
-    const sigma = sigmaRef.current
-    if (sigma) {
-      sigma.refresh()
-    }
-  }, [
-    selectedNode,
-    hoveredNodeId,
-    filters,
-    visibleNodeIds,
-    visibleEdgeTypes,
-    pathNodeIds,
-    highlightedNodeIds,
-    blastRadiusNodeIds,
-    clusterMode,
-    clusters,
-    focusedClusterId,
-    communities,
-  ])
-
-  // -------------------------------------------------------------------------
-  // Update Sigma settings when theme changes
-  // -------------------------------------------------------------------------
-  useEffect(() => {
-    const sigma = sigmaRef.current
-    if (!sigma) return
-
-    const theme = getGraphTheme(graphTheme)
-    sigma.setSetting('labelColor', { color: theme.labelColor })
-    sigma.setSetting('defaultNodeColor', theme.nodeColor)
-    sigma.setSetting('defaultEdgeColor', theme.edgeColor)
-  }, [graphTheme])
-
-  // -------------------------------------------------------------------------
-  // Camera controls
-  // -------------------------------------------------------------------------
-  const zoomIn = useCallback(() => {
-    const sigma = sigmaRef.current
-    if (!sigma) return
-    const camera = sigma.getCamera()
-    camera.animatedZoom({ duration: CAMERA.zoomDuration })
-  }, [])
-
-  const zoomOut = useCallback(() => {
-    const sigma = sigmaRef.current
-    if (!sigma) return
-    const camera = sigma.getCamera()
-    camera.animatedUnzoom({ duration: CAMERA.zoomDuration })
-  }, [])
+  const cancel = useRef<(() => void) | null>(null)
+  const graph = useGraphStore(s => s.graph)
+  const theme = useGraphStore(s => s.graphTheme)
+  const animatedNodes = useGraphStore(s => s.animatedNodes)
+  const selected = useGraphStore(s => s.selectedNode)
+  const hovered = useGraphStore(s => s.hoveredNodeId)
+  const nodes = useGraphStore(s => s.visibleNodeIds)
+  const edges = useGraphStore(s => s.visibleEdgeTypes)
+  const path = useGraphStore(s => s.pathNodeIds)
+  const hits = useGraphStore(s => s.highlightedNodeIds)
+  const blast = useGraphStore(s => s.blastRadiusNodeIds)
+  const historyIndex = useGraphStore(s => s.selectionHistoryIndex)
+  const mode = useGraphStore(s => s.clusterMode)
+  const showUnused = useGraphStore(s => s.showUnused)
+  const detailZoom = useGraphStore(s => s.detailZoom)
+  const focused = useGraphStore(s => s.focusedClusterId)
 
   const resetView = useCallback(() => {
     const sigma = sigmaRef.current
-    if (!sigma) return
-    const camera = sigma.getCamera()
-    camera.animatedReset({ duration: CAMERA.resetDuration })
+    if (sigma) fit(sigma, sigma.getGraph().filterNodes(id => !!visible(state(), id)), CAMERA.resetDuration)
   }, [])
 
-  const focusNode = useCallback((nodeId: string) => {
+  const layout = useCallback((restart: boolean) => {
     const sigma = sigmaRef.current
-    const g = useGraphStore.getState().graph
-    if (!sigma || !g) return
-
+    if (!sigma || !graph) return
+    cancel.current?.()
+    state().setGraphError(null)
+    state().setComputing(true)
+    const save = restart || !graph.getAttribute('layoutCached')
+    const finish = (error?: unknown) => {
+      try {
+        if (error) throw error
+        state().setClusters(computeClusters(graph))
+        sigma.refresh()
+        fit(sigma, graph.filterNodes(id => !!visible(state(), id)), restart ? CAMERA.resetDuration : 0)
+        if (save && projectId) {
+          invoke('save_graph_positions', { positions: extractPositionsForSave(graph) })
+            .catch(err => console.warn('Could not cache graph positions', err))
+        }
+      } catch (err) {
+        state().setGraphError(String(err))
+      } finally {
+        state().setComputing(false)
+      }
+    }
     try {
-      const attrs = g.getNodeAttributes(nodeId)
-      const x = attrs.x as number | undefined
-      const y = attrs.y as number | undefined
-      if (x === undefined || y === undefined) return
-
-      const camera = sigma.getCamera()
-      camera.animate(
-        { x, y, ratio: CAMERA.focusRatio },
-        { duration: CAMERA.focusDuration },
-      )
-    } catch {
-      // node not found
+      cancel.current = runLayout(graph, restart, finish)
+    } catch (err) {
+      finish(err)
     }
-  }, [])
+  }, [graph, projectId])
 
-  const focusCluster = useCallback((clusterId: string) => {
-    const sigma = sigmaRef.current
-    const g = useGraphStore.getState().graph
-    const cls = useGraphStore.getState().clusters
-    if (!sigma || !g) return
-
-    const cluster = cls.get(clusterId)
-    if (!cluster) return
-
-    const camera = sigma.getCamera()
-    camera.animate(
-      { x: cluster.centroid.x, y: cluster.centroid.y, ratio: CAMERA.focusRatio * 2 },
-      { duration: CAMERA.focusDuration },
-    )
-  }, [])
-
-  const restartLayout = useCallback(() => {
-    const sigma = sigmaRef.current
-    const g = useGraphStore.getState().graph
-    if (!sigma || !g) return
-
-    // Kill existing supervisor
-    if (fa2Ref.current) {
-      try { fa2Ref.current.kill() } catch { /* already killed */ }
-      fa2Ref.current = null
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !graph?.order || graph !== state().graph) return
+    let sigma: Sigma
+    try {
+      sigma = new Sigma(graph, container, {
+        primitives: graphPrimitives(), styles: graphStyles(state().graphTheme),
+        nodeReducer, edgeReducer,
+        settings: {
+          renderLabels: false,
+          labelPixelSnapping: true, antialiasNodes: true, antialiasEdges: true,
+          minEdgeThickness: 0.7, nodePickingPadding: 2, stagePadding: 0, itemSizesReference: 'screen',
+          minCameraRatio: CAMERA.minRatio, maxCameraRatio: CAMERA.maxRatio,
+          allowInvalidContainer: true,
+        },
+      })
+    } catch (err) {
+      container.replaceChildren()
+      state().setGraphError(String(err))
+      state().setComputing(false)
+      return
     }
-    if (fa2TimerRef.current) {
-      clearTimeout(fa2TimerRef.current)
-      fa2TimerRef.current = null
+    sigmaRef.current = sigma
+    const updateZoom = () => {
+      const detailZoom = graph.order < 60 || sigma.getCamera().ratio < 0.32
+      if (state().detailZoom !== detailZoom) useGraphStore.setState({ detailZoom })
     }
-
-    setComputing(true)
-
-    const fa2Settings = inferSettings(g)
-    const supervisor = new FA2LayoutSupervisor(g, {
-      settings: {
-        ...fa2Settings,
-        scalingRatio: (fa2Settings.scalingRatio ?? 1) * FA2_SCALING_MULTIPLIER,
-        gravity: (fa2Settings.gravity ?? 1) * FA2_GRAVITY_MULTIPLIER,
-      },
+    sigma.getCamera().on('updated', updateZoom)
+    updateZoom()
+    sigma.on('clickNode', ({ node, event }) => {
+      const s = state()
+      const source = s.selectedNode?.nodeId
+      s.clearPath()
+      s.setBlastRadiusNodeIds(null)
+      s.setHighlightedNodeIds(null)
+      if (event.original.shiftKey && source && source !== node) {
+        const route = traceConnection(graph, source, node)
+        if (route) {
+          s.setPathNodeIds(new Set(route))
+          s.triggerNodeAnimation(route, 'pulse')
+        }
+      } else if (event.original.altKey) {
+        const affected = blastRadius(graph, node)
+        s.setBlastRadiusNodeIds(affected)
+        s.triggerNodeAnimation([...affected], 'ripple')
+      }
+      s.setHoveredNodeId(null)
+      const attrs = graph.getNodeAttributes(node)
+      s.setSelectedNode({ nodeId: node, entityId: attrs.entity_id, entityType: attrs.entity_type })
+      s.pushSelection(node)
     })
-
-    fa2Ref.current = supervisor
-    supervisor.start()
-
-    fa2TimerRef.current = setTimeout(() => {
-      try {
-        supervisor.stop()
-      } catch {
-        // supervisor may already be killed
+    sigma.on('clickStage', () => {
+      state().setHoveredNodeId(null)
+      const wasFocused = state().selectedNode || state().clusterMode === 'focus'
+      state().setSelectedNode(null)
+      if (state().clusterMode === 'focus') {
+        state().setClusterMode('overview')
+        state().setFocusedClusterId(null)
       }
+      if (wasFocused) resetView()
+      state().clearPath()
+      state().setBlastRadiusNodeIds(null)
+      state().setHighlightedNodeIds(null)
+    })
+    sigma.on('enterNode', ({ node }) => {
+      state().setHoveredNodeId(node)
+      state().triggerNodeAnimation([node], 'focus')
+    })
+    sigma.on('leaveNode', () => state().setHoveredNodeId(null))
+    layout(false)
+    return () => {
+      cancel.current?.()
+      sigmaRef.current = null
+      sigma.getCamera().off('updated', updateZoom)
+      sigma.kill()
+    }
+  }, [graph, containerRef, layout, resetView])
 
-      try {
-        noverlap.assign(g, {
-          maxIterations: NOVERLAP_MAX_ITERATIONS,
-          settings: { margin: NOVERLAP_MARGIN },
-        })
-      } catch {
-        // non-critical
-      }
+  useEffect(() => {
+    sigmaRef.current?.setStyles(graphStyles(theme))
+  }, [theme])
 
-      const currentClusters = useGraphStore.getState().clusters
-      if (currentClusters.size > 0) {
-        const updated = spreadClusters(g, currentClusters)
-        setClusters(updated)
-      }
+  useEffect(() => {
+    sigmaRef.current?.refresh()
+  }, [selected, hovered, nodes, edges, path, hits, blast, mode, focused, showUnused, detailZoom])
 
-      if (projectId) {
-        const positions = extractPositionsForSave(g)
-        invoke('save_graph_positions', { positions }).catch(() => {
-          // non-critical
-        })
-      }
+  useEffect(() => {
+    if (!animatedNodes.size) return
+    const partialGraph = { nodes: [...animatedNodes.keys()].filter(id => graph?.hasNode(id)) }
+    let frame = 0
+    const tick = () => {
+      sigmaRef.current?.refresh({ partialGraph })
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [animatedNodes, graph])
 
-      setComputing(false)
-      sigma.refresh()
-    }, FA2_TIMEOUT_MS)
-  }, [projectId, setComputing, setClusters])
+  const focusNode = useCallback((id: string) => {
+    if (!graph?.hasNode(id)) return
+    const s = state()
+    if (s.selectedNode?.nodeId === id) {
+      s.setSelectedNode({ ...s.selectedNode })
+      return
+    }
+    s.pushSelection(id)
+  }, [graph])
 
-  // -------------------------------------------------------------------------
-  // Return controls
-  // -------------------------------------------------------------------------
+  useEffect(() => {
+    const s = state()
+    const id = s.selectionHistory[historyIndex]
+    if (!id || !graph?.hasNode(id) || s.selectedNode?.nodeId === id) return
+    const attrs = graph.getNodeAttributes(id)
+    s.clearPath()
+    s.setBlastRadiusNodeIds(null)
+    s.setHighlightedNodeIds(null)
+    s.setHoveredNodeId(null)
+    if (getApiIndex(graph).unused.has(id)) useGraphStore.setState({ showUnused: true })
+    s.setSelectedNode({ nodeId: id, entityId: attrs.entity_id, entityType: attrs.entity_type })
+  }, [historyIndex, graph])
+
+  useEffect(() => {
+    const sigma = sigmaRef.current
+    if (!sigma || !selected || !graph || state().graph !== graph) return
+    const s = state()
+    const ids = s.pathNodeIds.size ? s.pathNodeIds : s.blastRadiusNodeIds ?? s.impact?.nodes
+    if (ids) fit(sigma, ids, CAMERA.focusDuration, ids.size > 40 ? 52 : 85, Math.min(314, sigma.getDimensions().width / 2))
+  }, [selected, graph])
+
   return {
-    zoomIn,
-    zoomOut,
-    resetView,
-    focusNode,
-    focusCluster,
-    restartLayout,
-    sigmaRef,
+    sigmaRef, resetView, focusNode,
+    zoomIn: () => sigmaRef.current?.getCamera().zoomIn({ duration: CAMERA.zoomDuration }),
+    zoomOut: () => sigmaRef.current?.getCamera().zoomOut({ duration: CAMERA.zoomDuration }),
+    restartLayout: () => layout(true),
+    focusCluster: id => {
+      state().setSelectedNode(null)
+      state().clearPath()
+      state().setBlastRadiusNodeIds(null)
+      state().setHighlightedNodeIds(null)
+      const cluster = state().clusters.get(id)
+      if (cluster && sigmaRef.current) fit(sigmaRef.current, cluster.nodeIds, CAMERA.focusDuration, 100)
+    },
   }
 }

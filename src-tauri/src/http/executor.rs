@@ -46,6 +46,7 @@ pub async fn execute(config: &RequestConfig) -> Result<HttpResponse, String> {
         "PUT" => client.put(&url),
         "DELETE" => client.delete(&url),
         "PATCH" => client.patch(&url),
+        "OPTIONS" => client.request(reqwest::Method::OPTIONS, &url),
         "HEAD" => client.head(&url),
         other => {
             return Err(format!("Unsupported HTTP method: {}", other));

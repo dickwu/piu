@@ -449,7 +449,7 @@ pub async fn rebuild_project_descriptions(project_id: &str) -> DbResult<()> {
         let models = {
             let mut rows = conn
                 .query(
-                    "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids FROM data_models WHERE project_id = ?1 ORDER BY sort_order, name",
+                    "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids, scan_key, scan_metadata FROM data_models WHERE project_id = ?1 ORDER BY sort_order, name",
                     turso::params![project_id],
                 )
                 .await?;
@@ -467,6 +467,8 @@ pub async fn rebuild_project_descriptions(project_id: &str) -> DbResult<()> {
                     updated_at: row.get(8)?,
                     parent_model_id: row.get(9)?,
                     mixin_model_ids: row.get(10)?,
+                    scan_key: row.get(11)?,
+                    scan_metadata: row.get(12)?,
                 });
             }
             drop(rows);

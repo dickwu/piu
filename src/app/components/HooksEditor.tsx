@@ -285,10 +285,14 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
 
   const handleRefreshHook = useCallback(
     async (hook: EnvHook) => {
+      if (useEnvironmentStore.getState().activeEnvironment?.id !== environmentId) {
+        message.warning('Activate this environment before refreshing its hooks');
+        return;
+      }
       setRefreshingHooks((prev) => new Set([...prev, hook.id]));
 
       const executionId = crypto.randomUUID();
-      let capturedInfo: { value: string; count: number } | null = null;
+      let captured = false;
 
       const cleanup = () => {
         unlistenHook();
@@ -304,14 +308,10 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
 
       const unlistenHook = await listen<{
         hook_id: string;
-        captured_value: string;
-        target_count: number;
-      }>('hook-captured', (event) => {
-        if (event.payload.hook_id === hook.id) {
-          capturedInfo = {
-            value: event.payload.captured_value,
-            count: event.payload.target_count,
-          };
+        execution_id: string;
+      }>('hook-captured', ({ payload }) => {
+        if (payload.hook_id === hook.id && payload.execution_id === executionId) {
+          captured = true;
         }
       });
 
@@ -327,15 +327,7 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
             cleanup();
             loadHooks(environmentId);
             loadVariables(environmentId).then(() => onVariablesRefreshed?.());
-            if (capturedInfo) {
-              const preview =
-                capturedInfo.value.length > 40
-                  ? capturedInfo.value.slice(0, 40) + '...'
-                  : capturedInfo.value;
-              message.success(
-                `Captured "${preview}" → ${capturedInfo.count} variable(s)`,
-              );
-            } else {
+            if (!captured) {
               message.warning('Request completed but hook did not capture a value');
             }
           }
@@ -344,6 +336,7 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
 
       const timeout = setTimeout(() => {
         cleanup();
+        void invoke('cancel_request', { executionId }).catch((error) => message.error(String(error)));
         message.warning('Hook refresh timed out');
       }, 30_000);
 
@@ -354,9 +347,10 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
           requestId: hook.source_request_id,
           executionId,
         });
-      } catch {
+      } catch (error) {
+        if (!cleanupRef.current.has(hook.id)) return;
         cleanup();
-        message.error('Failed to execute request');
+        message.error(String(error));
       }
     },
     [environmentId, loadHooks, loadVariables, message, onVariablesRefreshed],
@@ -364,8 +358,9 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
 
   // Cleanup listeners on unmount
   useEffect(() => {
+    const cleanups = cleanupRef.current;
     return () => {
-      for (const fn of cleanupRef.current.values()) fn();
+      for (const fn of cleanups.values()) fn();
     };
   }, []);
 
@@ -399,8 +394,11 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
       render: (val: string, record: EnvHook) => (
         <Flex align="center" gap={4}>
           <Tag
-            color={record.response_location === 'body' ? 'blue' : 'purple'}
-            style={{ fontSize: 9, margin: 0, lineHeight: '14px', padding: '0 3px' }}
+            style={{
+              color: record.response_location === 'body' ? 'var(--success)' : 'var(--info)',
+              background: 'color-mix(in srgb, currentColor 10%, transparent)',
+              fontSize: 9, margin: 0, lineHeight: '14px', padding: '0 3px',
+            }}
           >
             {record.response_location}
           </Tag>
@@ -452,7 +450,7 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
             {targetIds.map((id) => (
               <Tag
                 key={id}
-                color="green"
+                color="success"
                 style={{ fontSize: 9, margin: 0, lineHeight: '14px', padding: '0 3px' }}
               >
                 {variableNameMap.get(id) ?? id.slice(0, 8)}
@@ -571,8 +569,8 @@ export function HooksEditor({ environmentId, onVariablesRefreshed }: HooksEditor
         <Form form={form} layout="vertical" size="small" style={{ marginTop: 12 }}>
           <div
             style={{
-              background: 'var(--bg-elevated, rgba(255,255,255,0.04))',
-              border: '1px solid var(--border-secondary, rgba(255,255,255,0.06))',
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border)',
               borderRadius: 6,
               padding: '8px 10px',
               marginBottom: 12,

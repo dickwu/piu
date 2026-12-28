@@ -192,10 +192,6 @@ jobs:
 
             app "Piu.app"
 
-            caveats <<~EOS
-              If macOS shows a "damaged app" or quarantine warning, run:
-                sudo xattr -d com.apple.quarantine /Applications/Piu.app
-            EOS
 
             zap trash: [
               "~/Library/Application Support/com.dickwu.piu",

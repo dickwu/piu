@@ -35,13 +35,8 @@ export default function Home() {
 
   // Initialize Tauri event listener for request progress
   useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
-    initListener().then((fn) => {
-      unlisten = fn;
-    });
-    return () => {
-      unlisten?.();
-    };
+    const listener = initListener();
+    return () => { void listener.then((dispose) => dispose()); };
   }, [initListener]);
 
   // Stable callback refs for feedback listeners (avoid re-subscribing on every render)
@@ -68,17 +63,13 @@ export default function Home() {
 
   // Initialize feedback event listeners (hook-captured, variable-expired)
   useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
-    initFeedbackListeners({
+    const listeners = initFeedbackListeners({
+      onHookWarning: (warning) => messageApi.warning(warning),
       onHookCaptured: handleHookCaptured,
       onVariableExpired: handleVariableExpired,
-    }).then((fn) => {
-      unlisten = fn;
     });
-    return () => {
-      unlisten?.();
-    };
-  }, [initFeedbackListeners, handleHookCaptured, handleVariableExpired]);
+    return () => { void listeners.then((dispose) => dispose()); };
+  }, [messageApi, initFeedbackListeners, handleHookCaptured, handleVariableExpired]);
 
   // Listen for MCP data changes and refresh relevant stores
   useEffect(() => {

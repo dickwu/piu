@@ -1,5 +1,6 @@
 'use client';
 
+import { JSON_TYPE_COLORS } from '../shared/semanticColors';
 import { Input, Flex, Dropdown, Button, Switch } from 'antd';
 import {
   FontSizeOutlined,
@@ -34,16 +35,6 @@ interface Props {
 type JsonType = 'string' | 'number' | 'boolean' | 'null' | 'object' | 'array';
 
 // ── Constants ──────────────────────────────────────────
-
-const TYPE_COLORS: Record<string, string> = {
-  string: '#1677ff',
-  integer: '#1677ff',
-  number: '#52c41a',
-  boolean: '#722ed1',
-  null: '#8c8c8c',
-  array: '#fa8c16',
-  object: '#eb2f96',
-};
 
 const TYPE_MENU_ITEMS = [
   { key: 'object', icon: <AppstoreOutlined />, label: 'Object' },
@@ -97,7 +88,7 @@ function defaultForFieldType(ft: string): unknown {
 // ── TypeTag (clickable dropdown) ───────────────────────
 
 function TypeTag({ type, onChange }: { type: JsonType; onChange: (t: JsonType) => void }) {
-  const color = TYPE_COLORS[type] ?? '#8c8c8c';
+  const color = JSON_TYPE_COLORS[type] ?? 'var(--text-secondary)';
   return (
     <Dropdown
       trigger={['click']}
@@ -116,7 +107,7 @@ function TypeTag({ type, onChange }: { type: JsonType; onChange: (t: JsonType) =
           lineHeight: '16px',
           padding: '0 5px',
           borderRadius: 3,
-          background: `${color}20`,
+          background: 'color-mix(in srgb, currentColor 10%, transparent)',
           color,
           fontWeight: 600,
           userSelect: 'none',
@@ -243,7 +234,7 @@ function ValueEditor({
           />
         </Flex>
         {expanded && (
-          <div style={{ paddingLeft: 12, borderLeft: `2px solid ${TYPE_COLORS.object}30`, marginTop: 4, marginLeft: 4 }}>
+          <div style={{ paddingLeft: 12, borderLeft: `2px solid color-mix(in srgb, ${JSON_TYPE_COLORS.object} 25%, transparent)`, marginTop: 4, marginLeft: 4 }}>
             {keys.map((key) => (
               <Flex key={key} align="flex-start" gap={4} style={{ marginBottom: 4 }}>
                 <Input
@@ -312,7 +303,7 @@ function ValueEditor({
           />
         </Flex>
         {expanded && (
-          <div style={{ paddingLeft: 12, borderLeft: `2px solid ${TYPE_COLORS.array}30`, marginTop: 4, marginLeft: 4 }}>
+          <div style={{ paddingLeft: 12, borderLeft: `2px solid color-mix(in srgb, ${JSON_TYPE_COLORS.array} 25%, transparent)`, marginTop: 4, marginLeft: 4 }}>
             {arr.map((item, idx) => (
               <Flex key={idx} align="flex-start" gap={4} style={{ marginBottom: 4 }}>
                 <span style={{ fontSize: 10, color: 'var(--ant-color-text-quaternary)', fontFamily: 'var(--font-code)', width: 20, textAlign: 'right', paddingTop: 4 }}>
@@ -436,7 +427,7 @@ export function BodyFieldsEditor({ fields, jsonContent, onChange }: Props) {
               </div>
               <div style={{ width: 60, textAlign: 'right', paddingTop: 3 }}>
                 {field.required ? (
-                  <span style={{ fontSize: 10, color: '#ff4d4f', fontWeight: 600 }}>required</span>
+                  <span style={{ fontSize: 10, color: 'var(--error)', fontWeight: 600 }}>required</span>
                 ) : (
                   <span style={{ fontSize: 10, color: 'var(--ant-color-text-quaternary)' }}>optional</span>
                 )}

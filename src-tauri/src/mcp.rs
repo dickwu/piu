@@ -437,7 +437,7 @@ struct CreateHookParam {
     )]
     expires_in: Option<i64>,
     #[schemars(
-        description = "Strategy when selector matches an array: 'pick' (show UI picker — default, only works in desktop UI), 'first' (take first element), 'last' (take last element). Note: only 'pick' is currently implemented in the UI runtime; 'first' and 'last' are stored but not yet executed automatically."
+        description = "Strategy when selector matches an array: 'pick' (manual selection — default), 'first' (take first element), 'last' (take last element). Use first or last for automatic capture. Pick is skipped with a warning during automatic runs."
     )]
     #[serde(default = "hook_default_array_strategy")]
     array_strategy: String,
@@ -723,7 +723,7 @@ impl PiuMcp {
 
         let collections = db::list_collections(Some(&p.project_id))
             .await
-            .unwrap_or_default();
+            .map_err(mcp_err)?;
 
         // Fetch all requests grouped by collection
         let mut requests_by_col: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
@@ -731,7 +731,7 @@ impl PiuMcp {
         let mut methods: HashMap<String, usize> = HashMap::new();
 
         for c in &collections {
-            let reqs = db::list_requests(&c.id).await.unwrap_or_default();
+            let reqs = db::list_requests(&c.id).await.map_err(mcp_err)?;
             let enriched: Vec<serde_json::Value> = reqs.iter().map(enrich_request).collect();
             for req in &enriched {
                 let m = req
@@ -743,6 +743,19 @@ impl PiuMcp {
             }
             total_requests += enriched.len();
             requests_by_col.insert(c.id.clone(), enriched);
+        }
+
+        let root_requests: Vec<_> = db::list_root_requests(&p.project_id)
+            .await
+            .map_err(mcp_err)?
+            .iter()
+            .map(enrich_request)
+            .collect();
+        total_requests += root_requests.len();
+        for request in &root_requests {
+            *methods
+                .entry(request["method"].as_str().unwrap_or("GET").to_owned())
+                .or_insert(0) += 1;
         }
 
         // Build nested tree
@@ -807,6 +820,7 @@ impl PiuMcp {
             "active_environment": active_env_detail,
             "environments": env_details,
             "collection_tree": tree,
+            "root_requests": root_requests,
             "stats": {
                 "total_collections": collections.len(),
                 "total_requests": total_requests,
@@ -2153,6 +2167,8 @@ impl PiuMcp {
             p.fields.as_deref(),
             p.parent_model_id.as_deref(),
             p.mixin_model_ids.as_deref(),
+            None,
+            None,
         )
         .await
         .map_err(mcp_err)?;
@@ -2724,6 +2740,26 @@ impl PiuMcp {
     }
 
     #[tool(
+        description = "Import Hyperf scanner JSON (scanner, models, optional routes) into a project. Merge models by scan key, then link existing requests by method and path. Returns created, updated, skipped, link counts and warnings."
+    )]
+    async fn import_hyperf_scan(
+        &self,
+        Parameters(input): Parameters<crate::commands::scan_commands::ImportScanInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let project_id = input.project_id.clone();
+        let report = crate::commands::scan_commands::import_hyperf_scan(input)
+            .await
+            .map_err(mcp_err)?;
+        if !report.created.is_empty() || !report.updated.is_empty() {
+            emit_data_changed("model", "updated", None, Some(&project_id));
+        }
+        if report.routes_linked > 0 {
+            emit_data_changed("request", "updated", None, Some(&project_id));
+        }
+        text_result(&report)
+    }
+
+    #[tool(
         description = "Bulk create multiple data models in a project. Models are created in order so later entries can reference earlier ones by name via parent_model_id or mixin_model_ids. Returns created models with their IDs."
     )]
     async fn batch_create_models(
@@ -2858,6 +2894,8 @@ impl PiuMcp {
                 input.fields.as_deref(),
                 parent_id.as_deref(),
                 mixin_ids_str.as_deref(),
+                None,
+                None,
             )
             .await
             {
@@ -3029,116 +3067,18 @@ impl PiuMcp {
         &self,
         Parameters(p): Parameters<RequestIdParam>,
     ) -> Result<CallToolResult, McpError> {
-        // Replicate orchestrator.rs logic without Tauri event emission
-        let req = db::get_request(&p.request_id)
+        let resolved = http::orchestrator::resolve_request(None, &p.request_id)
             .await
-            .map_err(mcp_err)?
-            .ok_or_else(|| mcp_err(format!("Request {} not found", p.request_id)))?;
-
-        let mut config: http::types::RequestConfig = serde_json::from_str(&req.config)
-            .map_err(|e| mcp_err(format!("Invalid config: {e}")))?;
-
-        // Resolve collection context
-        let collection = if let Some(cid) = req.collection_id.as_deref() {
-            db::collections::get_collection(cid)
-                .await
-                .map_err(mcp_err)?
-        } else {
-            None
-        };
-
-        if let Some(ref col) = collection {
-            if let Some(ref prefix) = col.path_prefix {
-                let prefix = prefix.trim_end_matches('/');
-                if !prefix.is_empty() {
-                    let url = if config.url.starts_with('/') {
-                        config.url.clone()
-                    } else if config.url.is_empty() {
-                        "/".to_string()
-                    } else {
-                        format!("/{}", config.url)
-                    };
-                    config.url = format!("{}{}", prefix, url);
-                }
-            }
-
-            let shared_headers: Vec<http::types::KeyValuePair> =
-                serde_json::from_str(&col.shared_headers).unwrap_or_default();
-            let request_header_keys: std::collections::HashSet<String> = config
-                .headers
-                .iter()
-                .filter(|h| h.enabled && !h.key.is_empty())
-                .map(|h| h.key.to_lowercase())
-                .collect();
-            let extra_headers: Vec<http::types::KeyValuePair> = shared_headers
-                .into_iter()
-                .filter(|h| {
-                    h.enabled
-                        && !h.key.is_empty()
-                        && !request_header_keys.contains(&h.key.to_lowercase())
-                })
-                .collect();
-            let mut merged = extra_headers;
-            merged.extend(config.headers);
-            config.headers = merged;
-        }
-
-        // Resolve environment (host + targeted variables)
-        // Prefer project_id from collection; fall back to request.project_id for root requests
-        let project_id = collection
-            .as_ref()
-            .and_then(|c| c.project_id.as_deref())
-            .or(req.project_id.as_deref());
-        let mut env_name: Option<String> = None;
-        let mut variables_applied: usize = 0;
-
-        if let Some(pid) = project_id {
-            if let Ok(Some(env)) = db::get_active_environment(pid).await {
-                env_name = Some(env.name.clone());
-                if let Some(ref host) = env.host {
-                    let host = host.trim_end_matches('/');
-                    if !host.is_empty() {
-                        let path = if config.url.starts_with('/') {
-                            config.url.clone()
-                        } else if config.url.is_empty() {
-                            String::new()
-                        } else {
-                            format!("/{}", config.url)
-                        };
-
-                        let api_path = path.trim_start_matches('/').to_string();
-
-                        config.url = format!("{}{}", host, path);
-
-                        if let Ok(variables) = db::list_env_variables(&env.id).await {
-                            variables_applied = variables.len();
-                            http::resolver::resolve_and_inject(&mut config, &variables, &api_path);
-                        }
-                    } else {
-                        let api_path = config.url.trim_start_matches('/').to_string();
-                        if let Ok(variables) = db::list_env_variables(&env.id).await {
-                            variables_applied = variables.len();
-                            http::resolver::resolve_and_inject(&mut config, &variables, &api_path);
-                        }
-                    }
-                } else {
-                    let api_path = config.url.trim_start_matches('/').to_string();
-                    if let Ok(variables) = db::list_env_variables(&env.id).await {
-                        variables_applied = variables.len();
-                        http::resolver::resolve_and_inject(&mut config, &variables, &api_path);
-                    }
-                }
-            }
-        }
-
-        let resolved_url = config.url.clone();
-
-        // Execute
+            .map_err(mcp_err)?;
+        let config = resolved.config;
         let response = http::executor::execute(&config).await.map_err(mcp_err)?;
-
-        // Post-response hook processing (same as orchestrator, without Tauri events)
-        let hooks_fired =
-            http::orchestrator::process_hooks_headless(&p.request_id, &response).await;
+        let hooks = http::orchestrator::process_hooks(
+            None,
+            &p.request_id,
+            resolved.environment_id.as_deref(),
+            &response,
+        )
+        .await;
 
         text_result(&serde_json::json!({
             "status": response.status,
@@ -3148,11 +3088,12 @@ impl PiuMcp {
             "size": response.size,
             "timing": response.timing,
             "request_context": {
-                "resolved_url": resolved_url,
+                "resolved_url": config.url,
                 "method": config.method,
-                "environment": env_name,
-                "variables_evaluated": variables_applied,
-                "hooks_fired": hooks_fired,
+                "environment": resolved.environment_name,
+                "variables_evaluated": resolved.variables_evaluated,
+                "hooks_fired": hooks.updated,
+                "hook_warnings": hooks.warnings,
             },
         }))
     }

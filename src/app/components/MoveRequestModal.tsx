@@ -28,7 +28,7 @@ export function MoveRequestModal({
   const [moving, setMoving] = useState(false);
 
   const buildTree = useCallback(
-    (parentId: string | null): DataNode[] => {
+    function buildTree(parentId: string | null): DataNode[] {
       const childCollections = collections.filter((c) => c.parent_id === parentId);
 
       return childCollections.map((col) => {

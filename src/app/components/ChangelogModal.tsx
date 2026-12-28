@@ -11,10 +11,10 @@ interface ChangelogModalProps {
 }
 
 const TYPE_COLORS: Record<string, string> = {
-  project: '#f97316',
-  collection: '#60a5fa',
-  request: '#34d399',
-  environment: '#c084fc',
+  project: 'var(--accent)',
+  collection: 'var(--info)',
+  request: 'var(--success)',
+  environment: 'var(--method-patch)',
 };
 
 function formatDate(timestamp: number): string {
@@ -73,7 +73,10 @@ export function ChangelogModal({ open, onClose }: ChangelogModalProps) {
               }}
             >
               <Flex align="center" gap={8}>
-                <Tag color={TYPE_COLORS[entry.entity_type] ?? 'default'}>
+                <Tag style={{
+                  color: TYPE_COLORS[entry.entity_type] ?? 'var(--text-secondary)',
+                  background: 'color-mix(in srgb, currentColor 10%, transparent)',
+                }}>
                   {entry.entity_type}
                 </Tag>
                 <span>{entry.entity_name}</span>

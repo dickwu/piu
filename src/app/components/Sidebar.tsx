@@ -1,5 +1,6 @@
 'use client';
 
+import { methodColor } from './shared/semanticColors';
 import { Button, Tree, Dropdown, Tooltip, App } from 'antd';
 import {
   PlusOutlined,
@@ -11,7 +12,6 @@ import {
   SettingOutlined,
   HistoryOutlined,
   SwapOutlined,
-  HomeOutlined,
 } from '@ant-design/icons';
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { useCollectionStore, ROOT_REQUESTS_KEY } from '../stores/collectionStore';
@@ -25,16 +25,6 @@ import { RequestFormModal } from './RequestFormModal';
 import { ProjectHistoryModal } from './CollectionHistoryModal';
 import { MoveRequestModal } from './MoveRequestModal';
 
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#34d399',
-  POST: '#fbbf24',
-  PUT: '#60a5fa',
-  DELETE: '#f87171',
-  PATCH: '#c084fc',
-  HEAD: '#22d3ee',
-  OPTIONS: '#a78bfa',
-};
-
 export function Sidebar() {
   const { modal } = App.useApp();
 
@@ -47,7 +37,6 @@ export function Sidebar() {
     loadCollections,
     loadRequests,
     loadRootRequests,
-    countRequestsInCollection,
     createCollection,
     updateCollection,
     deleteCollection,
@@ -327,7 +316,7 @@ export function Sidebar() {
       collFormCollection
         ? parseSharedHeaders(collFormCollection.shared_headers)
         : undefined,
-    [collFormCollection?.shared_headers],
+    [collFormCollection],
   );
 
   const reqFormRequest = reqFormRequestId
@@ -407,7 +396,7 @@ export function Sidebar() {
             </span>
           </Dropdown>
         ),
-        icon: <ApiOutlined style={{ color: METHOD_COLORS[method] }} />,
+        icon: <ApiOutlined style={{ color: methodColor(method) }} />,
         isLeaf: true,
       };
     },

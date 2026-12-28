@@ -10,7 +10,6 @@ import {
   Switch,
   Table,
   Select,
-  Tag,
   Tabs,
 } from 'antd';
 import {
@@ -20,7 +19,7 @@ import {
   EditOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useEnvironmentStore } from '../stores/environmentStore';
 import type { Environment } from '../types';
@@ -56,6 +55,7 @@ export function ProjectSettingsModal({
 
   const project = projects.find((p) => p.id === projectId);
 
+  const formId = useId();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [varEditorEnvId, setVarEditorEnvId] = useState<string | null>(null);
@@ -85,7 +85,7 @@ export function ProjectSettingsModal({
       });
       message.success('Project saved');
       onClose();
-    } catch (error) {
+    } catch {
       message.error('Failed to save project');
     }
   }, [projectId, name, description, updateProject, onClose, message]);
@@ -138,7 +138,7 @@ export function ProjectSettingsModal({
             if (varEditorEnvId === envId) {
               setVarEditorEnvId(null);
             }
-          } catch (error) {
+          } catch {
             message.error('Failed to delete environment');
           }
         },
@@ -168,7 +168,7 @@ export function ProjectSettingsModal({
         const env = environments.find((e) => e.id === envId);
         setEditingHost(env?.host ?? '');
         setVarEditorEnvId(envId);
-      } catch (error) {
+      } catch {
         message.error('Failed to load variables');
       }
     },
@@ -188,7 +188,7 @@ export function ProjectSettingsModal({
       await setVariables(varEditorEnvId, editingVars);
       setVarEditorEnvId(null);
       message.success('Variables saved');
-    } catch (error) {
+    } catch {
       message.error('Failed to save variables');
     }
   }, [varEditorEnvId, editingHost, editingVars, environments, updateEnvironment, setVariables, message]);
@@ -265,12 +265,14 @@ export function ProjectSettingsModal({
           {/* General */}
           <div>
             <label
+              htmlFor={`${formId}-project-name`}
               className="mb-1 block text-xs font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
             >
               Project Name
             </label>
             <Input
+              id={`${formId}-project-name`}
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={100}
@@ -279,12 +281,14 @@ export function ProjectSettingsModal({
 
           <div>
             <label
+              htmlFor={`${formId}-description`}
               className="mb-1 block text-xs font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
             >
               Description
             </label>
             <Input.TextArea
+              id={`${formId}-description`}
               placeholder="Describe this project..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -296,12 +300,12 @@ export function ProjectSettingsModal({
           {/* Environments */}
           <div>
             <div className="mb-2 flex items-center justify-between">
-              <label
+              <span
                 className="block text-xs font-semibold uppercase tracking-wider"
                 style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
               >
                 Environments
-              </label>
+              </span>
               <Button
                 size="small"
                 icon={<PlusOutlined />}
@@ -397,12 +401,14 @@ export function ProjectSettingsModal({
       >
         <div className="mb-3">
           <label
+            htmlFor={`${formId}-host-base-url`}
             className="mb-1 block text-xs font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-ui)' }}
           >
             Host (base URL)
           </label>
           <Input
+            id={`${formId}-host-base-url`}
             size="small"
             className="input-mono"
             placeholder="https://api.example.com"

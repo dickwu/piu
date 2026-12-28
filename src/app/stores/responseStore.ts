@@ -10,7 +10,7 @@ import type {
 interface HookCapturedEvent {
   hook_id: string;
   source_request_id: string;
-  captured_value: string;
+  execution_id: string;
   target_count: number;
 }
 
@@ -22,11 +22,13 @@ interface VariableExpiredEvent {
 
 /** Callback signatures for execution feedback toasts. */
 export interface FeedbackCallbacks {
+  onHookWarning: (message: string) => void;
   onHookCaptured: (event: HookCapturedEvent) => void;
   onVariableExpired: (event: VariableExpiredEvent) => void;
 }
 
 interface ResponseStore {
+  requestId: string | null;
   response: HttpResponse | null;
   loading: boolean;
   error: string | null;
@@ -34,6 +36,7 @@ interface ResponseStore {
   executionId: string | null;
   resolvedUrl: string | null;
 
+  cancelRequest: () => Promise<void>;
   executeRequest: (requestId: string) => Promise<void>;
   clear: () => void;
   initListener: () => Promise<UnlistenFn>;
@@ -43,6 +46,7 @@ interface ResponseStore {
 }
 
 export const useResponseStore = create<ResponseStore>((set, get) => ({
+  requestId: null,
   response: null,
   loading: false,
   error: null,
@@ -50,9 +54,16 @@ export const useResponseStore = create<ResponseStore>((set, get) => ({
   executionId: null,
   resolvedUrl: null,
 
+  cancelRequest: async () => {
+    const { executionId, loading } = get();
+    if (loading && executionId) await invoke('cancel_request', { executionId });
+  },
+
   executeRequest: async (requestId: string) => {
+    if (get().loading) return;
     const executionId = crypto.randomUUID();
     set({
+      requestId,
       loading: true,
       error: null,
       phase: 'resolving',
@@ -63,6 +74,7 @@ export const useResponseStore = create<ResponseStore>((set, get) => ({
     try {
       await invoke('execute_request_by_id', { requestId, executionId });
     } catch (err) {
+      if (get().executionId !== executionId) return;
       set({
         error: err instanceof Error ? err.message : String(err),
         loading: false,
@@ -73,9 +85,11 @@ export const useResponseStore = create<ResponseStore>((set, get) => ({
 
   clear: () =>
     set({
+      loading: false,
       response: null,
       error: null,
       phase: null,
+      requestId: null,
       executionId: null,
       resolvedUrl: null,
     }),
@@ -86,7 +100,7 @@ export const useResponseStore = create<ResponseStore>((set, get) => ({
       (event) => {
         const { payload } = event;
         const state = get();
-        if (payload.execution_id !== state.executionId) return;
+        if (!state.loading || payload.execution_id !== state.executionId) return;
 
         switch (payload.phase) {
           case 'resolving':
@@ -118,6 +132,9 @@ export const useResponseStore = create<ResponseStore>((set, get) => ({
   },
 
   initFeedbackListeners: async (callbacks: FeedbackCallbacks) => {
+    const unlistenWarning = await listen<string>('hook-warning', ({ payload }) => {
+      callbacks.onHookWarning(payload);
+    });
     const unlistenHook = await listen<HookCapturedEvent>(
       'hook-captured',
       (event) => {
@@ -133,6 +150,7 @@ export const useResponseStore = create<ResponseStore>((set, get) => ({
     );
 
     return () => {
+      unlistenWarning();
       unlistenHook();
       unlistenExpired();
     };

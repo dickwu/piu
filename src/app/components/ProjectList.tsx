@@ -39,7 +39,7 @@ export function ProjectList() {
       setNewName('');
       setNewDescription('');
       setShowCreateModal(false);
-    } catch (error) {
+    } catch {
       message.error('Failed to create project');
     }
   }, [newName, newDescription, createProject, message]);
@@ -55,7 +55,7 @@ export function ProjectList() {
         onOk: async () => {
           try {
             await deleteProject(projectId);
-          } catch (error) {
+          } catch {
             message.error('Failed to delete project');
           }
         },

@@ -133,8 +133,8 @@ export function MatchPathsInput({ value, onChange }: MatchPathsInputProps) {
             <Badge
               count={matchedPaths.length}
               size="small"
-              color={matchedPaths.length > 0 ? '#52c41a' : '#ff4d4f'}
-              style={{ fontSize: 10 }}
+              color={matchedPaths.length > 0 ? 'var(--success)' : 'var(--error)'}
+              style={{ fontSize: 10, color: 'var(--on-primary)' }}
             />
           </Flex>
         ),
@@ -186,8 +186,8 @@ export function MatchPathsInput({ value, onChange }: MatchPathsInputProps) {
               <Badge
                 count={matches}
                 size="small"
-                style={{ marginLeft: 4, fontSize: 9 }}
-                color={matches > 0 ? '#52c41a' : '#ff4d4f'}
+                style={{ marginLeft: 4, fontSize: 9, color: 'var(--on-primary)' }}
+                color={matches > 0 ? 'var(--success)' : 'var(--error)'}
               />
             )}
           </Tag>

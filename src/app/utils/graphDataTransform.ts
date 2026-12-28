@@ -1,3 +1,4 @@
+import { LIGHT_THEME } from './graphThemeConfig';
 import Graph from 'graphology';
 import {
   EDGE_STYLES,
@@ -48,33 +49,10 @@ export interface RustProjectGraphData {
 // Build a graphology Graph from Rust JSON
 // ---------------------------------------------------------------------------
 
-// Target half-extent: positions will be normalized to roughly [-TARGET, +TARGET]
-// so the default camera (zoom 1.5, origin 0,0) can see the entire graph.
-const POSITION_TARGET_EXTENT = 300;
-
 export function buildGraphologyInstance(data: RustProjectGraphData): Graph {
-  const graph = new Graph({ multi: false, type: 'directed', allowSelfLoops: false });
-
-  // Compute bounding box of cached positions (if any) for normalization
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  let posCount = 0;
-  for (const node of data.nodes) {
-    if (node.fx != null && node.fy != null) {
-      if (node.fx < minX) minX = node.fx;
-      if (node.fx > maxX) maxX = node.fx;
-      if (node.fy < minY) minY = node.fy;
-      if (node.fy > maxY) maxY = node.fy;
-      posCount++;
-    }
-  }
-
-  const needsNormalize = posCount > 0;
-  const cx = needsNormalize ? (minX + maxX) / 2 : 0;
-  const cy = needsNormalize ? (minY + maxY) / 2 : 0;
-  const extent = Math.max(maxX - minX, maxY - minY, 1);
-  const scale = extent > POSITION_TARGET_EXTENT * 2 ? (POSITION_TARGET_EXTENT * 2) / extent : 1;
-
-  for (const node of data.nodes) {
+  const graph = new Graph({ multi: true, type: 'directed', allowSelfLoops: true });
+  let complete = true;
+  for (const [index, node] of data.nodes.entries()) {
     let properties: Record<string, unknown> = {};
     try {
       properties = JSON.parse(node.properties);
@@ -82,11 +60,14 @@ export function buildGraphologyInstance(data: RustProjectGraphData): Graph {
       // fallback to empty
     }
 
-    // Center and scale positions so the graph fits the default camera view
-    const rawX = node.fx ?? undefined;
-    const rawY = node.fy ?? undefined;
-    const x = rawX !== undefined && needsNormalize ? (rawX - cx) * scale : rawX;
-    const y = rawY !== undefined && needsNormalize ? (rawY - cy) * scale : rawY;
+    // A refresh can introduce uncached nodes alongside previously laid out ones.
+    // Supply both coordinates atomically, before Sigma subscribes to the graph.
+    const cached = Number.isFinite(node.fx) && Number.isFinite(node.fy);
+    complete &&= cached;
+    const angle = index * 2.399963;
+    const radius = 18 * Math.sqrt(index + 1);
+    const x = cached ? node.fx : radius * Math.cos(angle);
+    const y = cached ? node.fy : radius * Math.sin(angle);
 
     graph.addNode(node.id, {
       entity_type: node.entity_type,
@@ -103,50 +84,18 @@ export function buildGraphologyInstance(data: RustProjectGraphData): Graph {
   for (const edge of data.edges) {
     if (!graph.hasNode(edge.source_id) || !graph.hasNode(edge.target_id)) continue;
 
-    const style = EDGE_STYLES[edge.edge_type as EdgeStyleKey] ?? {
-      stroke: '#555',
-      strokeWidth: 1,
-    };
+    const type = edge.edge_type as EdgeStyleKey;
 
     graph.addEdge(edge.source_id, edge.target_id, {
       edge_type: edge.edge_type,
       label: edge.label,
-      color: style.stroke,
-      width: style.strokeWidth,
+      color: LIGHT_THEME.edges[type] ?? LIGHT_THEME.edges['col-request'],
+      width: EDGE_STYLES[type]?.strokeWidth ?? 1,
     });
   }
 
+  graph.setAttribute('layoutCached', complete);
   return graph;
-}
-
-/**
- * Sigma requires x/y on every node. For fresh graphs (no cached positions),
- * seed random coordinates so FA2 has a starting point.
- */
-export function seedRandomPositions(graph: Graph): void {
-  const spread = Math.sqrt(graph.order) * 40
-  graph.forEachNode((node, attrs) => {
-    if (typeof attrs.x !== 'number' || typeof attrs.y !== 'number') {
-      graph.setNodeAttribute(node, 'x', (Math.random() - 0.5) * spread)
-      graph.setNodeAttribute(node, 'y', (Math.random() - 0.5) * spread)
-    }
-  })
-}
-
-// ---------------------------------------------------------------------------
-// Check if any node has cached positions
-// ---------------------------------------------------------------------------
-
-export function hasCachedPositions(graph: Graph): boolean {
-  let found = false;
-  graph.someNode((_node, attrs) => {
-    if (typeof attrs.x === 'number' && typeof attrs.y === 'number') {
-      found = true;
-      return true;
-    }
-    return false;
-  });
-  return found;
 }
 
 // ---------------------------------------------------------------------------

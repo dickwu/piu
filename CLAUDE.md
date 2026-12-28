@@ -35,7 +35,9 @@ bun run build          # Next.js static export → ./dist
 bun tauri build        # Full desktop app bundle
 
 # Linting
-bun run lint                                                              # Ant Design v6 deprecation checker
+bun run lint                                                              # Oxlint
+bun run lint:fix                                                          # Apply safe Oxlint fixes
+bun run lint:antd                                                         # Ant Design v6 deprecation checker
 cd src-tauri && cargo fmt                                                 # Rust formatting
 cd src-tauri && cargo clippy --all-targets --all-features -- -D warnings  # Rust linting
 

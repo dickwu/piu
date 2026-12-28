@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useCallback, useState } from 'react';
-import { App, Button, Progress, Select } from 'antd';
+import { App, Button, Progress, Select, Tooltip, Segmented } from 'antd';
 import {
   CheckCircleOutlined,
   LoadingOutlined,
@@ -12,8 +12,12 @@ import {
   ApiOutlined,
   SyncOutlined,
   ApartmentOutlined,
+  SunOutlined,
+  MoonOutlined,
+  DesktopOutlined,
 } from '@ant-design/icons';
 import { invoke } from '@tauri-apps/api/core';
+import { useThemeStore } from '../stores/themeStore';
 import { useUpdateStore } from '../stores/updateStore';
 import { useEnvironmentStore } from '../stores/environmentStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -23,6 +27,26 @@ import { McpServerModal } from './McpServerModal';
 import { SyncServerModal } from './SyncServerModal';
 
 const UPDATE_CHECK_DELAY_MS = 3000;
+
+function ThemeSwitcher() {
+  const { mode, setMode } = useThemeStore();
+  return (
+    <Tooltip title={mode === 'system' ? 'Theme follows system' : `Theme · ${mode}`}>
+      <Segmented
+        aria-label="Appearance"
+        name="appearance"
+        size="small"
+        value={mode}
+        onChange={setMode}
+        options={[
+          { value: 'light', label: <><SunOutlined aria-hidden /><span className="sr-only">Light theme</span></>, title: 'Light' },
+          { value: 'system', label: <><DesktopOutlined aria-hidden /><span className="sr-only">Follow system</span></>, title: 'Follow system' },
+          { value: 'dark', label: <><MoonOutlined aria-hidden /><span className="sr-only">Dark theme</span></>, title: 'Dark' },
+        ]}
+      />
+    </Tooltip>
+  );
+}
 
 export function StatusBar() {
   const { message } = App.useApp();
@@ -284,7 +308,7 @@ export function StatusBar() {
           <Button
             type="text"
             size="small"
-            icon={<ApiOutlined style={{ fontSize: 12, color: mcpRunning ? '#10b981' : undefined }} />}
+            icon={<ApiOutlined style={{ fontSize: 12, color: mcpRunning ? 'var(--success)' : undefined }} />}
             onClick={() => setShowMcp(true)}
             style={{
               padding: '0 6px',
@@ -303,7 +327,7 @@ export function StatusBar() {
                 width: 6,
                 height: 6,
                 borderRadius: '50%',
-                background: mcpRunning ? '#10b981' : '#8a8a9e',
+                background: mcpRunning ? 'var(--success)' : 'var(--text-tertiary)',
                 display: 'inline-block',
                 flexShrink: 0,
               }}
@@ -312,7 +336,7 @@ export function StatusBar() {
           <Button
             type="text"
             size="small"
-            icon={<SyncOutlined style={{ fontSize: 12, color: syncRunning ? '#3b82f6' : undefined }} />}
+            icon={<SyncOutlined style={{ fontSize: 12, color: syncRunning ? 'var(--info)' : undefined }} />}
             onClick={() => setShowSync(true)}
             style={{
               padding: '0 6px',
@@ -331,7 +355,7 @@ export function StatusBar() {
                 width: 6,
                 height: 6,
                 borderRadius: '50%',
-                background: syncRunning ? '#3b82f6' : '#8a8a9e',
+                background: syncRunning ? 'var(--info)' : 'var(--text-tertiary)',
                 display: 'inline-block',
                 flexShrink: 0,
               }}
@@ -340,7 +364,7 @@ export function StatusBar() {
           {layoutComputing && (
             <span
               className="flex items-center gap-1"
-              style={{ color: '#fbbf24', fontSize: 11 }}
+              style={{ color: 'var(--warning)', fontSize: 11 }}
               title="Computing graph layout..."
             >
               <ApartmentOutlined style={{ fontSize: 12 }} />
@@ -352,6 +376,7 @@ export function StatusBar() {
 
         {/* Right: version + update status */}
         <div className="flex items-center gap-3">
+          <ThemeSwitcher />
           {currentVersion && (
             <span style={{ color: 'var(--text-tertiary)', letterSpacing: '0.02em' }}>
               v{currentVersion}

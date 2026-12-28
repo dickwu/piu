@@ -22,7 +22,6 @@ import {
   assignCommunities,
   assignDegreeCentrality,
   computeVisibleSet,
-  findShortestPath,
 } from '../../utils/graphAlgorithms';
 import { computeClusters } from '../../utils/graphClustering';
 import { getGraphTheme } from '../../utils/graphThemeConfig';
@@ -34,7 +33,7 @@ import { executeGraphQuery } from '../../utils/graphQueryEngine';
 
 const OVERLAY_BASE: CSSProperties = {
   position: 'absolute',
-  top: 12,
+  top: 72,
   left: '50%',
   transform: 'translateX(-50%)',
   zIndex: 10,
@@ -48,14 +47,14 @@ const OVERLAY_BASE: CSSProperties = {
 
 const COMPUTING_OVERLAY_STYLE: CSSProperties = {
   ...OVERLAY_BASE,
-  background: 'rgba(10, 10, 15, 0.85)',
+  background: 'var(--glass-popup)',
   border: '1px solid var(--border)',
 };
 
 const ERROR_OVERLAY_STYLE: CSSProperties = {
   ...OVERLAY_BASE,
-  background: 'rgba(30, 10, 10, 0.85)',
-  border: '1px solid rgba(255, 77, 79, 0.4)',
+  background: 'var(--glass-popup)',
+  border: '1px solid var(--error-border)',
 };
 
 // ---------------------------------------------------------------------------
@@ -103,6 +102,7 @@ export default function GraphCanvas({
 
   // --- Sigma hook ---
   const controls = useSigmaGraph(containerRef, projectId);
+  const { resetView } = controls;
 
   // -------------------------------------------------------------------------
   // Data loading: invoke Rust, build graphology, assign communities/clusters
@@ -110,6 +110,7 @@ export default function GraphCanvas({
 
   useEffect(() => {
     if (!projectId) {
+      setComputing(false);
       setGraph(null);
       setGraphError(null);
       return;
@@ -119,7 +120,6 @@ export default function GraphCanvas({
 
     setGraph(null);
     setGraphError(null);
-    setSelectedNode(null);
     setComputing(true);
 
     invoke<RustProjectGraphData>('build_project_graph', { projectId })
@@ -136,11 +136,12 @@ export default function GraphCanvas({
         const clusterMap = computeClusters(g);
 
         // Commit to store — this triggers useSigmaGraph to create the Sigma instance
+        if (!g.order) setComputing(false);
         setGraph(g);
         setCommunities(communityInfo);
         setClusters(clusterMap);
 
-        if (clusterMap.size >= 2) {
+        if (clusterMap.size >= 1) {
           setClusterMode('overview');
         } else {
           setClusterMode('off');
@@ -155,9 +156,10 @@ export default function GraphCanvas({
 
     return () => {
       cancelled = true;
+      setGraph(null);
+      setComputing(false);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, refreshKey]);
+  }, [projectId, refreshKey, setComputing, setGraph, setGraphError, setCommunities, setClusters, setClusterMode]);
 
   // -------------------------------------------------------------------------
   // Filter -> visible set recomputation
@@ -194,7 +196,7 @@ export default function GraphCanvas({
       if (isMeta && e.key === 'f') {
         e.preventDefault();
         const input = document.querySelector<HTMLInputElement>(
-          '[data-graph-search] input',
+          'input[data-graph-search], [data-graph-search] input',
         );
         input?.focus();
         return;
@@ -203,22 +205,18 @@ export default function GraphCanvas({
       // Escape -- exit cluster focus, clear search, or deselect
       if (e.key === 'Escape') {
         const store = useGraphStore.getState();
+        store.setSearchQuery('');
+        store.setSearchResults([]);
+        setSelectedNode(null);
+        store.setHoveredNodeId(null);
+        store.clearPath();
+        store.setHighlightedNodeIds(null);
+        store.setBlastRadiusNodeIds(null);
         if (store.clusterMode === 'focus') {
           store.setClusterMode('overview');
           store.setFocusedClusterId(null);
-          return;
         }
-        if (store.searchQuery) {
-          store.setSearchQuery('');
-          store.setSearchResults([]);
-          store.clearPath();
-          store.setHighlightedNodeIds(null);
-        } else {
-          setSelectedNode(null);
-          store.clearPath();
-          store.setHighlightedNodeIds(null);
-          store.setBlastRadiusNodeIds(null);
-        }
+        resetView();
         return;
       }
 
@@ -250,7 +248,7 @@ export default function GraphCanvas({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [setSelectedNode]);
+  }, [resetView, setSelectedNode]);
 
   // -------------------------------------------------------------------------
   // Search/query result routing handler (passed to toolbar)
@@ -308,6 +306,8 @@ export default function GraphCanvas({
 
   const handleClosePanel = useCallback(() => {
     setSelectedNode(null);
+    useGraphStore.getState().clearPath();
+    useGraphStore.getState().setBlastRadiusNodeIds(null);
   }, [setSelectedNode]);
 
   // -------------------------------------------------------------------------
@@ -366,8 +366,8 @@ export default function GraphCanvas({
         gap={8}
         style={{ width: '100%', flex: 1, minHeight: 0 }}
       >
-        <WarningOutlined style={{ color: '#ff4d4f', fontSize: 24 }} />
-        <span style={{ color: '#ff4d4f', fontSize: 13 }}>
+        <WarningOutlined style={{ color: 'var(--error)', fontSize: 24 }} />
+        <span style={{ color: 'var(--error)', fontSize: 13 }}>
           Failed to load graph: {graphError}
         </span>
       </Flex>
@@ -408,10 +408,8 @@ export default function GraphCanvas({
           inset: 0,
           background: theme.background,
         }}
-      >
-        {/* Cluster labels overlay (positioned inside the Sigma container) */}
-        <GraphClusterLabels sigmaRef={controls.sigmaRef} />
-      </div>
+      />
+      <GraphClusterLabels sigmaRef={controls.sigmaRef} />
 
       {/* Toolbar */}
       <GraphToolbar
@@ -422,8 +420,8 @@ export default function GraphCanvas({
       {/* Computing overlay */}
       {isComputing && (
         <div style={COMPUTING_OVERLAY_STYLE}>
-          <LoadingOutlined style={{ color: '#fbbf24', fontSize: 14 }} />
-          <span style={{ color: '#fbbf24', fontSize: 12, fontWeight: 500 }}>
+          <LoadingOutlined style={{ color: 'var(--warning)', fontSize: 14 }} />
+          <span style={{ color: 'var(--warning)', fontSize: 12, fontWeight: 500 }}>
             Computing layout...
           </span>
         </div>
@@ -432,8 +430,8 @@ export default function GraphCanvas({
       {/* Error overlay (graph rendered but something went wrong) */}
       {graphError && graph && !isComputing && (
         <div style={ERROR_OVERLAY_STYLE}>
-          <WarningOutlined style={{ color: '#ff4d4f', fontSize: 14 }} />
-          <span style={{ color: '#ff4d4f', fontSize: 12, fontWeight: 500 }}>
+          <WarningOutlined style={{ color: 'var(--error)', fontSize: 14 }} />
+          <span style={{ color: 'var(--error)', fontSize: 12, fontWeight: 500 }}>
             Layout error -- {graphError}
           </span>
         </div>
@@ -445,6 +443,8 @@ export default function GraphCanvas({
       {/* Node detail panel */}
       {selectedPanelInfo && (
         <MapDetailPanel
+          graph={graph ?? undefined}
+          onFocusNode={controls.focusNode}
           nodeType={selectedPanelInfo.nodeType}
           nodeData={selectedPanelInfo.nodeData}
           nodeId={selectedPanelInfo.nodeId}

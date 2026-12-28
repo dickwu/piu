@@ -1,5 +1,6 @@
 'use client';
 
+import { statusColor, statusBg } from './shared/semanticColors';
 import { Tabs, Spin, Flex, App } from 'antd';
 import { CheckCircleOutlined, WarningOutlined } from '@ant-design/icons';
 import { useMemo } from 'react';
@@ -16,18 +17,6 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function statusColor(status: number): string {
-  if (status < 300) return 'var(--success)';
-  if (status < 400) return 'var(--warning)';
-  return 'var(--error)';
-}
-
-function statusBg(status: number): string {
-  if (status < 300) return 'rgba(16, 185, 129, 0.15)';
-  if (status < 400) return 'rgba(245, 158, 11, 0.15)';
-  return 'rgba(239, 68, 68, 0.15)';
 }
 
 function formatBody(body: string): string {
@@ -52,7 +41,13 @@ function phaseLabel(phase: string | null, resolvedUrl: string | null): string {
 }
 
 export function ResponseViewer() {
-  const { response, loading, error, phase, resolvedUrl } = useResponseStore();
+  const activeRequestId = useRequestEditorStore((s) => s.activeRequestId);
+  const run = useResponseStore();
+  const { phase, resolvedUrl } = run;
+  const current = run.requestId === activeRequestId;
+  const response = current ? run.response : null;
+  const loading = current && run.loading;
+  const error = current ? run.error : null;
   const models = useModelStore((s) => s.models);
   const config = useRequestEditorStore((s) => s.config);
   const updateConfig = useRequestEditorStore((s) => s.updateConfig);
@@ -96,7 +91,7 @@ export function ResponseViewer() {
       <div className="flex flex-1 flex-col p-4">
         <span
           className="status-pill"
-          style={{ backgroundColor: 'rgba(239, 68, 68, 0.15)', color: 'var(--error)', width: 'fit-content' }}
+          style={{ backgroundColor: 'var(--error-subtle)', color: 'var(--error)', width: 'fit-content' }}
         >
           Error
         </span>
@@ -216,8 +211,8 @@ export function ResponseViewer() {
                       marginBottom: 8,
                       padding: '6px 10px',
                       borderRadius: 6,
-                      backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                      border: '1px solid rgba(239, 68, 68, 0.25)',
+                      backgroundColor: 'var(--error-subtle)',
+                      border: '1px solid var(--error-border)',
                     }}
                   >
                     {validationIssues.map((issue, idx) => (

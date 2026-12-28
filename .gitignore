@@ -49,3 +49,6 @@ docs/specs/*-plan.md
 .gstack/
 .gitnexus
 AGENTS.md
+
+.omc/
+.context

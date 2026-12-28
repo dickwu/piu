@@ -11,7 +11,7 @@ import {
   CloseOutlined,
   LoadingOutlined,
 } from '@ant-design/icons';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useId, useState, useEffect, useCallback, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
@@ -36,19 +36,16 @@ interface McpServerModalProps {
 
 const DEFAULT_PORT = 3333;
 
-const GREEN = '#10b981';
-const GREEN_HOVER = '#0d9668';
-
 const preStyle: React.CSSProperties = {
-  background: '#0f0f18',
-  border: '1px solid #1e1e28',
+  background: 'var(--bg-primary)',
+  border: '1px solid var(--border)',
   borderRadius: 6,
   padding: '12px 36px 12px 12px',
   margin: 0,
   fontSize: 12,
   lineHeight: 1.6,
   fontFamily: 'var(--font-code)',
-  color: '#e2e2e8',
+  color: 'var(--text-primary)',
   overflowX: 'auto',
 };
 
@@ -56,36 +53,21 @@ const copyBtnStyle: React.CSSProperties = {
   position: 'absolute',
   top: 4,
   right: 4,
-  color: '#8a8a9e',
+  color: 'var(--text-tertiary)',
 };
 
 const sectionLabel: React.CSSProperties = {
   fontWeight: 600,
   fontSize: 14,
   marginBottom: 8,
-  color: '#e2e2e8',
-};
-
-function greenHover(e: React.MouseEvent<HTMLElement>) {
-  e.currentTarget.style.background = GREEN_HOVER;
-  e.currentTarget.style.borderColor = GREEN_HOVER;
-}
-
-function greenLeave(e: React.MouseEvent<HTMLElement>) {
-  e.currentTarget.style.background = GREEN;
-  e.currentTarget.style.borderColor = GREEN;
-}
-
-const greenBtnStyle: React.CSSProperties = {
-  background: GREEN,
-  borderColor: GREEN,
-  color: '#fff',
+  color: 'var(--text-primary)',
 };
 
 export function McpServerModal({ open, onClose }: McpServerModalProps) {
   const { message } = App.useApp();
 
   const [status, setStatus] = useState<McpStatus>({ running: false });
+  const formId = useId();
   const [port, setPort] = useState(DEFAULT_PORT);
   const [loading, setLoading] = useState(false);
   const [claudeRunning, setClaudeRunning] = useState(false);
@@ -214,8 +196,8 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
             justifyContent: 'space-between',
             padding: '8px 12px',
             borderRadius: 6,
-            border: '1px solid #1e1e28',
-            background: '#16161f',
+            border: '1px solid var(--border)',
+            background: 'var(--bg-tertiary)',
           }}
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -224,17 +206,17 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
                 width: 8,
                 height: 8,
                 borderRadius: '50%',
-                background: status.running ? GREEN : '#8a8a9e',
+                background: status.running ? 'var(--success)' : 'var(--text-tertiary)',
                 display: 'inline-block',
               }}
             />
-            <span style={{ fontSize: 13, fontWeight: 600, color: '#e2e2e8' }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
               Status: {status.running ? 'Running' : 'Stopped'}
             </span>
           </span>
           <CloseCircleOutlined
             style={{
-              color: '#8a8a9e',
+              color: 'var(--text-tertiary)',
               cursor: status.running ? 'pointer' : 'default',
               opacity: status.running ? 1 : 0.4,
               fontSize: 14,
@@ -246,10 +228,11 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
         {/* Server Port */}
         {!status.running && (
           <div>
-            <label style={{ display: 'block', fontSize: 12, color: '#8b8b99', marginBottom: 6 }}>
+            <label htmlFor={`${formId}-server-port`} style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
               Server Port
             </label>
             <InputNumber
+              id={`${formId}-server-port`}
               value={port}
               onChange={(v) => v && setPort(v)}
               min={1024}
@@ -268,9 +251,6 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
           onClick={status.running ? handleStop : handleStart}
           loading={loading}
           danger={status.running}
-          style={status.running ? undefined : greenBtnStyle}
-          onMouseEnter={status.running ? undefined : greenHover}
-          onMouseLeave={status.running ? undefined : greenLeave}
         >
           {status.running ? 'Stop MCP Server' : 'Start MCP Server'}
         </Button>
@@ -292,9 +272,8 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
             block
             icon={<LinkOutlined />}
             onClick={handleCursorInstall}
-            style={{ marginTop: 8, ...greenBtnStyle }}
-            onMouseEnter={greenHover}
-            onMouseLeave={greenLeave}
+            type="primary"
+            style={{ marginTop: 8 }}
           >
             Quick Install in Cursor
           </Button>
@@ -321,9 +300,8 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
               onClick={handleRunClaude}
               loading={false}
               disabled={claudeRunning}
-              style={{ flex: 1, ...greenBtnStyle }}
-              onMouseEnter={claudeRunning ? undefined : greenHover}
-              onMouseLeave={claudeRunning ? undefined : greenLeave}
+              type="primary"
+              style={{ flex: 1 }}
             >
               {claudeRunning ? 'Running...' : 'Run for Claude'}
             </Button>
@@ -342,8 +320,8 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
                 marginTop: 8,
                 padding: '8px 12px',
                 borderRadius: 6,
-                border: `1px solid ${claudeResult.type === 'success' ? '#10b98133' : '#ef444433'}`,
-                background: claudeResult.type === 'success' ? '#10b98110' : '#ef444410',
+                border: `1px solid ${claudeResult.type === 'success' ? 'var(--success-border)' : 'var(--error-border)'}`,
+                background: claudeResult.type === 'success' ? 'var(--success-subtle)' : 'var(--error-subtle)',
               }}
             >
               <div
@@ -356,9 +334,9 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
               >
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flex: 1, minWidth: 0 }}>
                   {claudeResult.type === 'success' ? (
-                    <CheckCircleOutlined style={{ color: GREEN, marginTop: 2, flexShrink: 0 }} />
+                    <CheckCircleOutlined style={{ color: 'var(--success)', marginTop: 2, flexShrink: 0 }} />
                   ) : (
-                    <CloseCircleOutlined style={{ color: '#ef4444', marginTop: 2, flexShrink: 0 }} />
+                    <CloseCircleOutlined style={{ color: 'var(--error)', marginTop: 2, flexShrink: 0 }} />
                   )}
                   <pre
                     style={{
@@ -366,7 +344,7 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
                       fontSize: 11,
                       lineHeight: 1.5,
                       fontFamily: 'var(--font-code)',
-                      color: claudeResult.type === 'success' ? GREEN : '#ef4444',
+                      color: claudeResult.type === 'success' ? 'var(--success)' : 'var(--error)',
                       whiteSpace: 'pre-wrap',
                       wordBreak: 'break-word',
                       flex: 1,
@@ -378,7 +356,7 @@ export function McpServerModal({ open, onClose }: McpServerModalProps) {
                 </div>
                 <CloseOutlined
                   style={{
-                    color: '#8a8a9e',
+                    color: 'var(--text-tertiary)',
                     cursor: 'pointer',
                     fontSize: 10,
                     marginTop: 2,

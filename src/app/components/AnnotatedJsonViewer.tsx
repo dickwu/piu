@@ -18,7 +18,7 @@ function buildTooltipContent(field: ModelField): React.ReactNode {
     <div style={{ fontFamily: 'var(--font-code)', fontSize: 12 }}>
       <div>
         <span style={{ color: 'var(--text-tertiary)' }}>type: </span>
-        <span style={{ color: '#60a5fa' }}>{field.field_type}</span>
+        <span style={{ color: 'var(--info)' }}>{field.field_type}</span>
         {field.required && (
           <span style={{ color: 'var(--error)', marginLeft: 6 }}>required</span>
         )}
@@ -31,7 +31,7 @@ function buildTooltipContent(field: ModelField): React.ReactNode {
       {field.example !== null && (
         <div style={{ marginTop: 2 }}>
           <span style={{ color: 'var(--text-tertiary)' }}>example: </span>
-          <span style={{ color: '#34d399' }}>{field.example}</span>
+          <span style={{ color: 'var(--success)' }}>{field.example}</span>
         </div>
       )}
     </div>
@@ -118,8 +118,8 @@ export function AnnotatedJsonViewer({ json, fields }: AnnotatedJsonViewerProps) 
             marginTop: 8,
             padding: '6px 10px',
             borderRadius: 6,
-            backgroundColor: 'rgba(245, 158, 11, 0.12)',
-            border: '1px solid rgba(245, 158, 11, 0.3)',
+            backgroundColor: 'var(--warning-subtle)',
+            border: '1px solid var(--warning-border)',
           }}
         >
           <span style={{ color: 'var(--warning)', fontSize: 12 }}>

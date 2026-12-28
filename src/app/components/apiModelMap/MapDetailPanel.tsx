@@ -1,5 +1,9 @@
 'use client';
 
+import type Graph from 'graphology';
+import { useGraphTheme } from '../../hooks/useGraphTheme';
+import { getApiIndex } from '../../utils/graphImpact';
+
 import { Button, Flex, Tag } from 'antd';
 import { CloseOutlined, EditOutlined, DeleteOutlined, SendOutlined } from '@ant-design/icons';
 import type {
@@ -8,22 +12,6 @@ import type {
   ModelNodeData,
 } from '../../utils/apiModelMapLayout';
 
-const METHOD_COLORS: Record<string, string> = {
-  GET: '#34d399',
-  POST: '#fbbf24',
-  PUT: '#60a5fa',
-  DELETE: '#f87171',
-  PATCH: '#c084fc',
-};
-
-const DEFAULT_METHOD_COLOR = '#94a3b8';
-
-function hexToRgba(hex: string, alpha: number): string {
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
 
 /**
  * Extract the raw entity ID from a graph node ID.
@@ -35,6 +23,8 @@ function extractEntityId(nodeId: string): string {
 }
 
 export interface MapDetailPanelProps {
+  graph?: Graph;
+  onFocusNode?: (id: string) => void;
   nodeType: 'collection' | 'request' | 'model';
   nodeData: CollectionNodeData | RequestNodeData | ModelNodeData;
   /** React Flow node ID (e.g. "model:abc123"). Required for model edit/delete. */
@@ -48,16 +38,16 @@ export interface MapDetailPanelProps {
 const panelStyle: React.CSSProperties = {
   position: 'absolute',
   right: 16,
-  top: 16,
+  top: 78,
   width: 290,
-  background: 'rgba(20, 22, 38, 0.96)',
-  border: '1px solid rgba(255,255,255,0.1)',
+  background: 'var(--glass-popup)',
+  border: '1px solid var(--border)',
   borderRadius: 10,
   padding: 16,
   zIndex: 10,
-  boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+  boxShadow: '0 8px 32px var(--shadow-popup)',
   backdropFilter: 'blur(8px)',
-  maxHeight: 'calc(100% - 32px)',
+  maxHeight: 'calc(100% - 94px)',
   overflowY: 'auto',
   display: 'flex',
   flexDirection: 'column',
@@ -102,8 +92,8 @@ function CollectionDetail({ data }: { data: CollectionNodeData }) {
             style={{
               fontFamily: 'var(--font-code)',
               fontSize: 11,
-              background: 'rgba(255,255,255,0.06)',
-              border: '1px solid rgba(255,255,255,0.1)',
+              background: 'var(--bg-hover)',
+              border: '1px solid var(--border)',
               color: 'var(--text-secondary)',
               borderRadius: 4,
             }}
@@ -125,8 +115,9 @@ function CollectionDetail({ data }: { data: CollectionNodeData }) {
 
 function RequestDetail({ data, onOpen }: { data: RequestNodeData; onOpen?: () => void }) {
   const normalizedMethod = data.method.toUpperCase();
-  const methodColor = METHOD_COLORS[normalizedMethod] ?? DEFAULT_METHOD_COLOR;
-  const methodBg = hexToRgba(methodColor, 0.15);
+  const { methods } = useGraphTheme();
+  const methodColor = methods[normalizedMethod] ?? 'var(--text-tertiary)';
+  const methodBg = `color-mix(in srgb, ${methodColor} 10%, transparent)`;
 
   // description may be present as an optional extra field on the node data
   const description =
@@ -177,8 +168,8 @@ function RequestDetail({ data, onOpen }: { data: RequestNodeData; onOpen?: () =>
               fontSize: 11,
               color: 'var(--text-secondary)',
               wordBreak: 'break-all',
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.08)',
+              background: 'var(--bg-hover)',
+              border: '1px solid var(--border)',
               borderRadius: 4,
               padding: '4px 8px',
             }}
@@ -279,8 +270,8 @@ function ModelDetail({
           <Flex
             vertical
             style={{
-              background: 'rgba(255,255,255,0.03)',
-              border: '1px solid rgba(255,255,255,0.07)',
+              background: 'var(--bg-hover)',
+              border: '1px solid var(--border)',
               borderRadius: 6,
               overflow: 'hidden',
             }}
@@ -292,7 +283,7 @@ function ModelDetail({
                 align="baseline"
                 style={{
                   padding: '5px 10px',
-                  borderTop: idx === 0 ? 'none' : '1px solid rgba(255,255,255,0.05)',
+                  borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
                   gap: 8,
                 }}
               >
@@ -361,7 +352,48 @@ function ModelDetail({
   );
 }
 
+function Relationships({ graph, id, focus }: { graph: Graph; id: string; focus: (id: string) => void }) {
+  const { methods } = useGraphTheme();
+  const { parents, models, owners } = getApiIndex(graph);
+  const parent = parents.get(id);
+  const endpoints = owners.get(id);
+  const related = endpoints ?? models.get(id);
+  if (!related) return null;
+  return (
+    <div style={{ paddingRight: 15 }}>
+      {parent && <div style={labelStyle}>{graph.getNodeAttribute(parent, 'label')}</div>}
+      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+        {endpoints ? 'Impact · ' + endpoints.size + (endpoints.size === 1 ? ' endpoint' : ' endpoints')
+          : 'Models · ' + related.size}
+      </div>
+      <div style={{ maxHeight: 195, overflowY: 'auto' }}>
+        {[...related].map(key => {
+          const { label, properties } = graph.getNodeAttributes(key);
+          const collection = parents.get(key);
+          const roles = graph.outEdges(id, key).map(edge =>
+            graph.getEdgeAttribute(edge, 'edge_type') === 'req-reqModel' ? 'Input' : 'Output');
+          return (
+            <button key={key} onClick={() => focus(key)} style={{
+              display: 'block', width: '100%', padding: '6px 0', textAlign: 'left', cursor: 'pointer',
+              borderTop: '1px solid var(--border)', fontSize: 12, overflowWrap: 'anywhere', color: 'var(--text-secondary)',
+            }}>
+              {endpoints ? <>
+                {collection && <div style={labelStyle}>{graph.getNodeAttribute(collection, 'label')}</div>}
+                <b style={{ color: methods[properties.method] }}>{properties.method} </b>{properties.url || label}
+              </> : <>
+                <div style={labelStyle}>{roles.join(' / ') || 'Indirect'} · {owners.get(key)?.size === 1 ? 'Dedicated' : 'Shared'}</div>
+                {label}
+              </>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function MapDetailPanel({
+  graph, onFocusNode,
   nodeType,
   nodeData,
   nodeId,
@@ -395,6 +427,7 @@ export function MapDetailPanel({
         }}
       />
 
+      {graph && nodeId && onFocusNode && <Relationships key={nodeId} graph={graph} id={nodeId} focus={onFocusNode} />}
       {nodeType === 'collection' && (
         <CollectionDetail data={nodeData as CollectionNodeData} />
       )}

@@ -1,6 +1,3 @@
-import type { Collection, ApiRequest, DataModel } from '../types';
-import { parseConfig, parseModelFields, parseMixinModelIds } from '../types';
-
 // ---------------------------------------------------------------------------
 // Node data shapes (used by MapDetailPanel, graphDataTransform)
 // ---------------------------------------------------------------------------
@@ -28,13 +25,13 @@ export interface ModelNodeData extends Record<string, unknown> {
 // ---------------------------------------------------------------------------
 
 export const EDGE_STYLES = {
-  'col-subcol': { stroke: '#8b8b99', strokeWidth: 1.2 },
-  'col-request': { stroke: '#8a8a9e', strokeWidth: 0.8, strokeDasharray: '4 3' },
-  'req-reqModel': { stroke: '#fbbf24', strokeWidth: 1.5 },
-  'req-resModel': { stroke: '#34d399', strokeWidth: 1.5 },
-  'model-inherits': { stroke: '#4a9eff', strokeWidth: 1.5 },
-  'model-mixin': { stroke: '#9b59b6', strokeWidth: 1, strokeDasharray: '6 3' },
-  'model-fieldRef': { stroke: '#2ecc71', strokeWidth: 0.8 },
+  'col-subcol': { strokeWidth: 1.2 },
+  'col-request': { strokeWidth: 0.8, strokeDasharray: '4 3' },
+  'req-reqModel': { strokeWidth: 1.5 },
+  'req-resModel': { strokeWidth: 1.5 },
+  'model-inherits': { strokeWidth: 1.5 },
+  'model-mixin': { strokeWidth: 1, strokeDasharray: '6 3' },
+  'model-fieldRef': { strokeWidth: 0.8 },
 } as const;
 
 export type EdgeStyleKey = keyof typeof EDGE_STYLES;

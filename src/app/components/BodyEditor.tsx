@@ -4,6 +4,8 @@ import { Segmented, Input, Button, App, Flex, Dropdown } from 'antd';
 import { ThunderboltOutlined, UnorderedListOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import Editor, { type OnMount } from '@monaco-editor/react';
+import { useThemeStore } from '../stores/themeStore';
+import { defineEditorThemes } from '../utils/editorThemes';
 import type { RequestBody } from '../types';
 import { useModelStore } from '../stores/modelStore';
 import { ModelSelector } from './shared/ModelSelector';
@@ -36,6 +38,7 @@ function getDefaultValue(fieldType: string, example: string | null): string {
 }
 
 export function BodyEditor({ body, onChange, requestModelId, onModelChange }: BodyEditorProps) {
+  const theme = useThemeStore((s) => s.resolved);
   const { message } = App.useApp();
   const models = useModelStore((s) => s.models);
   const generateJson = useModelStore((s) => s.generateJson);
@@ -180,8 +183,8 @@ export function BodyEditor({ body, onChange, requestModelId, onModelChange }: Bo
         <div style={{
           padding: '6px 10px',
           borderRadius: 6,
-          backgroundColor: 'rgba(239, 68, 68, 0.1)',
-          border: '1px solid rgba(239, 68, 68, 0.25)',
+          backgroundColor: 'var(--error-subtle)',
+          border: '1px solid var(--error-border)',
         }}>
           {validationIssues.map((issue, idx) => (
             <div key={idx} style={{ fontSize: 12, color: issue.severity === 'error' ? 'var(--error)' : 'var(--warning)', fontFamily: 'var(--font-code)' }}>
@@ -230,7 +233,8 @@ export function BodyEditor({ body, onChange, requestModelId, onModelChange }: Bo
             value={body.content}
             onChange={(value) => onChange({ ...body, content: value ?? '' })}
             onMount={handleEditorMount}
-            theme="vs-dark"
+            beforeMount={defineEditorThemes}
+            theme={`piu-${theme}`}
             options={{
               minimap: { enabled: false },
               fontSize: 13,

@@ -1,6 +1,8 @@
 use crate::{db, http};
 use serde::Deserialize;
-use tauri::Emitter;
+use std::{collections::HashMap, sync::LazyLock};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRequestInput {
@@ -134,25 +136,32 @@ pub async fn count_requests_in_collection(collection_id: String) -> Result<i64, 
         .map_err(|e| e.to_string())
 }
 
-/// Event-based request execution. Fires and forgets — progress streamed via "request-progress" events.
+static RUNS: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[tauri::command]
+pub async fn cancel_request(execution_id: String) {
+    if let Some(token) = RUNS.lock().await.get(&execution_id) {
+        token.cancel();
+    }
+}
+
 #[tauri::command]
 pub async fn execute_request_by_id(
     app: tauri::AppHandle,
     request_id: String,
     execution_id: String,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) =
-            http::orchestrator::orchestrate_request(&app, &request_id, &execution_id).await
-        {
-            let _ = app.emit(
-                "request-progress",
-                http::types::ExecutionProgress::Error {
-                    execution_id,
-                    error: e,
-                },
-            );
+    let token = CancellationToken::new();
+    {
+        let mut runs = RUNS.lock().await;
+        if runs.contains_key(&execution_id) {
+            return Err("Duplicate request execution ID".into());
         }
-    });
-    Ok(())
+        runs.insert(execution_id.clone(), token.clone());
+    }
+    let result =
+        http::orchestrator::orchestrate_request(&app, &request_id, &execution_id, token).await;
+    RUNS.lock().await.remove(&execution_id);
+    result
 }

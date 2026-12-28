@@ -7,7 +7,7 @@ const nextConfig: NextConfig = {
   },
   distDir: 'dist',
   turbopack: {
-    root: './',
+    root: __dirname,
   },
 };
 

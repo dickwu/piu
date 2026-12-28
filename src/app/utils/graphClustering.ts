@@ -1,16 +1,6 @@
 import Graph from 'graphology';
-
-// ---------------------------------------------------------------------------
-// Color palette — 24 distinct hues for dark backgrounds
-// ---------------------------------------------------------------------------
-
-const CLUSTER_PALETTE: string[] = [
-  '#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#8b5cf6',
-  '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1',
-  '#14b8a6', '#e11d48', '#a78bfa', '#34d399', '#60a5fa',
-  '#fb7185', '#fbbf24', '#4ade80', '#38bdf8', '#c084fc',
-  '#fb923c', '#a3e635', '#22d3ee', '#f472b6',
-];
+import { getApiFocus } from './graphImpact';
+import { clusterColors } from './graphThemeConfig';
 
 const MIN_CLUSTER_SIZE_FOR_SPLIT = 3;
 const MIN_GRAPH_SIZE_FOR_CLUSTERING = 5;
@@ -111,7 +101,10 @@ function buildRawClusters(graph: Graph): RawCluster[] {
   // Group node IDs by community_rank
   const byRank = new Map<number, string[]>();
   graph.forEachNode((nodeId, attrs) => {
-    const rank = attrs.community_rank as number ?? 0;
+    // Louvain assigns every isolated model a separate community. Keep the
+    // underlying topology intact while offering a single jump destination.
+    const isolatedModel = attrs.entity_type === 'model' && graph.degree(nodeId) === 0;
+    const rank = isolatedModel ? -1 : (attrs.community_rank ?? 0);
     const list = byRank.get(rank) ?? [];
     list.push(nodeId);
     byRank.set(rank, list);
@@ -285,6 +278,9 @@ function clusterName(
   graph: Graph,
   usedNames: Set<string>,
 ): string {
+  if ([...nodeIds].every(id => graph.getNodeAttribute(id, 'entity_type') === 'model' && !graph.degree(id))) {
+    return 'Unlinked models';
+  }
   let base = '';
 
   // Priority 1: primary collection name in the cluster
@@ -417,6 +413,15 @@ export function spreadClusters(
 export function computeClusters(graph: Graph): Map<string, ClusterInfo> {
   const result = new Map<string, ClusterInfo>();
 
+  const collections = graph.filterNodes((_, a) => a.entity_type === 'collection');
+  if (collections.length) {
+    for (const id of collections) {
+      const { label, x, y } = graph.getNodeAttributes(id);
+      result.set(id, { id, name: label, centroid: { x, y }, nodeIds: getApiFocus(graph, id).nodes,
+        color: clusterColors[result.size % clusterColors.length] });
+    }
+    return result;
+  }
   if (graph.order < MIN_GRAPH_SIZE_FOR_CLUSTERING) {
     return result;
   }
@@ -437,7 +442,7 @@ export function computeClusters(graph: Graph): Map<string, ClusterInfo> {
 
   raw.forEach((cluster, idx) => {
     const id = `cluster-${idx}`;
-    const color = CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length];
+    const color = clusterColors[idx % clusterColors.length];
     const name = clusterName(cluster.nodeIds, cluster.urlPrefix, graph, usedNames);
     const centroid = computeCentroid(cluster.nodeIds, graph);
 

@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "nextjs", "import", "jsx-a11y"],
+  "categories": { "correctness": "error" },
+  "ignorePatterns": ["node_modules", "dist", ".next", "src-tauri/target", "out", ".omx"],
+  "overrides": [
+    {
+      "files": ["src/app/components/**/*.tsx"],
+      "rules": {
+        "react/set-state-in-effect": "off",
+        "jsx-a11y/no-autofocus": "off"
+      }
+    },
+    {
+      "files": ["**/api-docs/EndpointList.tsx", "**/api-docs/SchemaViewer.tsx", "**/ProjectList.tsx"],
+      "rules": { "jsx-a11y/prefer-tag-over-role": "off" }
+    },
+    {
+      "files": [
+        "**/ArrayPickerModal.tsx",
+        "**/BodyFormEditor.tsx",
+        "**/Sidebar.tsx",
+        "**/api-docs/BodyFieldsEditor.tsx",
+        "**/graph/GraphToolbar.tsx"
+      ],
+      "rules": {
+        "jsx-a11y/click-events-have-key-events": "off",
+        "jsx-a11y/no-static-element-interactions": "off"
+      }
+    }
+  ]
+}

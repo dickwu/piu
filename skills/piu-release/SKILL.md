@@ -1,164 +1,82 @@
 ---
 name: piu-release
 description: >
-  Publish a new release of the PIU desktop API client and monitor CI.
-  Use when the user asks to "publish a release", "cut a release", "bump the version",
-  "release a new version", "check ci" after changes are committed, or
-  "write release notes" / "publish release notes".
-  Delegates the ENTIRE release process (pre-flight, README update, commit, publish,
-  CI monitoring, release notes) to a Sonnet sub-agent for autonomous execution.
+  Prepare and publish a Piu desktop release, monitor GitHub Actions, write
+  release notes, and verify the Homebrew cask. Also use for status checks
+  or notes on an existing release.
 ---
 
-# PIU Release Workflow
+# Piu release
 
-## Execution Model
+Work from the repository root. For status or notes alone, locate the existing run and tag and skip publication.
 
-**Delegate everything to a Sonnet sub-agent.** The Lead spawns a single `general-purpose`
-agent with `model: "sonnet"` and `mode: "bypassPermissions"` that handles the entire
-release pipeline autonomously. The Lead does NOT run any commands itself — it only
-reviews the sub-agent's final report.
-
-## Sub-Agent Prompt Template
-
-Spawn the agent with this prompt (fill in `<VERSION>` if the user specified one,
-otherwise omit the version arg so `publish.sh` auto-increments patch):
-
-````
-You are the PIU release agent. Execute the FULL release pipeline for the PIU desktop
-API client. Work autonomously — do not ask questions. Report results at the end.
-
-## Step 1: Pre-flight
+## Pre-flight and README
 
 ```bash
-git status --short
+git status --short --branch
+gh auth status
+git tag --sort=-v:refname | head
+previous=$(git describe --tags --match 'v*' --abbrev=0)
+git log --oneline --no-merges "$previous"..HEAD
+git diff --stat "$previous"..HEAD -- ':!src-tauri/Cargo.lock'
 ```
 
-If there are uncommitted changes:
-1. Read every modified file to understand the changes
-2. Stage and commit with an appropriate conventional commit message (feat/fix/refactor)
-3. If changes span multiple concerns, create separate commits
-4. NEVER use `git add -A` — stage specific files
+Confirm the intended changes are on `main`, the previous tag is correct, the new tag is unused and versions agree in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `package.json`. Check `README.md` for affected features, installation, stack versions and usage. Prepare any needed documentation separately. Start publication with a clean tree because the script stages broadly. Keep unrelated work out of the release.
 
-## Step 2: Analyze diff for README update
+Use a Mac with BSD `sed -i ''`, Git, authenticated GitHub CLI, Rust with rustfmt and Clippy, and Bun. Run `bun run lint` (oxlint --deny-warnings) and `bun run lint:antd` separately. CI also runs both on Ubuntu. Neither runs inside `publish.sh`.
+
+## Publish once
+
+Run `./publish.sh` for a patch increment or `./publish.sh 0.2.0` for an explicit version without the v prefix. The script does the following.
+
+1. Checks for `gh` and `cargo`. In `src-tauri` it runs `cargo fmt` and `cargo clippy --all-targets --all-features -- -D warnings`. Any dirty status triggers an attempted formatting commit staging `src-tauri/src`.
+2. Reads the current Cargo version, edits the three manifests above and attempts `cargo update -p piu` for the lockfile. It ignores failure of that update, so verify the result.
+3. Stages all changes, commits the bump, creates an annotated `v<VERSION>` tag and pushes `main` followed by the tag to `origin`.
+
+Record the tag and commit. On failure inspect local and remote progress before retrying so a partial push does not cause a second bump.
+
+## Monitor CI and Release
+
+Prefer completion notifications or a `workflow_run` webhook with action `completed`. Match repository, workflow, ref and commit SHA. Check each conclusion. For manual inspection use:
 
 ```bash
-git tag --sort=-v:refname | head -2
-git log --oneline <prev-tag>..HEAD --no-merges
-git diff --stat <prev-tag>..HEAD -- ':!src-tauri/Cargo.lock'
+gh run list --workflow ci.yml --branch main --limit 5
+gh run list --workflow release.yml --limit 5
+gh run view "$RUN_ID"
+gh run watch "$RUN_ID" --exit-status
 ```
 
-Read `README.md` and check if it needs updating based on what changed:
-- **Features list** — add entries for new user-facing features
-- **Tech stack table** — verify framework versions match package.json / Cargo.toml
-- **Project structure** — update if new directories or key files were added
-- **Installation table** — verify all platforms listed
-- **"How it works" sections** — update if new concepts were added (e.g. hooks, targeted variables)
+- `.github/workflows/ci.yml` validates branch pushes and pull requests targeting main or master. Both Mac targets use GitHub-hosted `macos-latest`.
+- `.github/workflows/release.yml` runs on `v*` tag pushes or manual dispatch. The `publish-tauri` matrix uses `max-parallel: 1` across all four builds and `fail-fast: false`. Linux (deb and rpm) uses GitHub-hosted `ubuntu-24.04` and Windows uses GitHub-hosted `windows-latest`.
+- Both `aarch64-apple-darwin` and `x86_64-apple-darwin` run on the self-hosted MacBook Pro with labels `[self-hosted, macOS, ARM64, piu-mac]`. A `codesign` wrapper selects an isolated temporary keychain under `RUNNER_TEMP` for Developer ID signing. The user keychain search list is never modified. Tauri signs, notarizes and staples the .app, packages it for the updater and signs the .dmg. The workflow separately notarizes and staples the .dmg, checks the bundles and updater archive, replaces the uploaded disk image and cleans up temporary signing material.
+- Builds upload to a draft with updater metadata. Once **all** matrix jobs succeed, `publish-release` on `ubuntu-latest` automatically publishes it. Leave publication to that job. A subsequent tap failure can leave a live release with an outdated cask.
 
-If README needs changes:
-1. Read the full README
-2. Edit it with accurate, concise additions matching the existing voice/style
-3. Commit separately: `docs: update README for v<next-version>`
+## Notes and assets
 
-## Step 3: Run publish.sh
+Set `TAG` to the recorded tag. Check publication and platform assets including `latest.json`. Review commits from the previous tag, group user-facing changes into features, fixes and improvements, omit empty sections and include the comparison link. Preserve relevant existing notes. After publication, set `NOTES` to the reviewed Markdown and update only the notes.
 
 ```bash
-./publish.sh <VERSION_IF_SPECIFIED>
+gh release view "$TAG" --json isDraft,url,assets,body
+git log --no-merges --oneline "$previous".."$TAG"
+gh release edit "$TAG" --notes "$NOTES"
 ```
 
-If it fails (e.g. clippy error), fix the issue and retry (max 2 retries).
-After success, extract the new version from the script output.
+## Homebrew verification and recovery
 
-## Step 4: Monitor CI
+`update-homebrew-cask` needs `publish-release` and runs on `ubuntu-latest`. It downloads both published DMGs, computes hashes with `sha256sum`, rejects identical hashes and uses `base64 -w 0` plus the GitHub Contents API to write `Casks/piu.rb` in `dickwu/homebrew-tap` with `TAP_GITHUB_TOKEN`. Signed and notarized builds need no quarantine workaround.
 
 ```bash
-gh run list --limit 5
+gh api repos/dickwu/homebrew-tap/contents/Casks/piu.rb -H 'Accept: application/vnd.github.raw+json'
 ```
 
-Two workflows trigger per release:
-- **CI** (branch push) — cross-platform build validation (~8 min)
-- **Release** (tag push `v*`) — builds + signs artifacts + publishes draft release (~15-17 min)
-
-Poll every 2 minutes with `gh run list --limit 4`. Do NOT proceed to release notes
-until the **Release** workflow shows `completed success`.
-
-**CRITICAL**: The Release workflow creates a DRAFT release. Each matrix job uploads
-artifacts to this draft. Publishing before all jobs complete causes missing binaries.
-
-## Step 5: Generate and publish release notes
+Verify the version, URLs and both hashes. For manual recovery use an empty temporary directory and a credential with tap write access. Reproduce the workflow's download and hash steps on Linux:
 
 ```bash
-git tag --sort=-v:refname | head -2
-git log --oneline <prev-tag>..<new-tag> --no-merges
+VERSION=${TAG#v}
+gh release download "$TAG" --repo dickwu/piu --pattern "Piu_${VERSION}_aarch64.dmg" --pattern "Piu_${VERSION}_x64.dmg"
+sha256sum "Piu_${VERSION}_aarch64.dmg" "Piu_${VERSION}_x64.dmg"
 ```
 
-Categorize commits:
-- **feat:** → "New Features"
-- **fix:** → "Bug Fixes"
-- **refactor/perf:** → "Improvements"
-- **chore/ci/docs:** → "Maintenance"
+Require distinct hashes. Set the cask version without `v`, put aarch64 under `on_arm` and x64 under `on_intel`. Use the workflow template and PUT the encoded file with a commit message and the existing file SHA for an update. Omit the SHA only for creation. On macOS use `shasum -a 256` and `base64 < file | tr -d '\n'`. Re-read the tap after recovery.
 
-Omit empty sections. Keep bullets concise. Use this template:
-
-```markdown
-## What's Changed
-
-### New Features
-- <description>
-
-### Bug Fixes
-- <description>
-
-### Improvements / Maintenance
-- <description>
-
-**Full Changelog**: https://github.com/dickwu/piu/compare/v<prev>...v<new>
-```
-
-Publish (ONLY after Release workflow is `completed success`):
-
-```bash
-gh release edit v<version> --draft=false --notes "$(cat <<'EOF'
-<generated notes>
-EOF
-)"
-```
-
-## Step 6: Final report
-
-Report back with:
-- Version released
-- README changes made (if any)
-- CI status (both workflows)
-- Release URL
-- Release notes published (yes/no)
-````
-
-## Homebrew Cask Update
-
-The Release workflow has an `update-homebrew-cask` job that automatically updates
-`dickwu/homebrew-tap` after all platform builds succeed. It:
-1. Downloads the arm64 + x64 `.dmg` files from the new release
-2. Computes SHA256 hashes
-3. Updates `Casks/piu.rb` in the tap repo via GitHub API
-
-**Requires:** A `TAP_GITHUB_TOKEN` secret in the PIU repo with `repo` scope for
-`dickwu/homebrew-tap`. If the secret is missing, the cask update step will fail
-silently — manually run the update:
-
-```bash
-VERSION=<new-version>
-SHA_ARM64=$(curl -sL "https://github.com/dickwu/piu/releases/download/v${VERSION}/Piu_${VERSION}_aarch64.dmg" | shasum -a 256 | cut -d' ' -f1)
-SHA_X64=$(curl -sL "https://github.com/dickwu/piu/releases/download/v${VERSION}/Piu_${VERSION}_x64.dmg" | shasum -a 256 | cut -d' ' -f1)
-# Then update Casks/piu.rb in dickwu/homebrew-tap with new version + SHAs
-```
-
-### Verifying Brew Install
-
-```bash
-brew tap dickwu/tap
-brew install --cask piu
-# or upgrade existing
-brew upgrade --cask piu
-```
-
-macOS builds are Developer ID signed and notarized, so no quarantine workaround is needed.
+Report version, tag, commit, README changes, CI and Release conclusions, release URL, assets, notes status, cask verification and any remaining failures.

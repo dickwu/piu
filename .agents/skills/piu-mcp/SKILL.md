@@ -1,7 +1,7 @@
 ---
 name: piu-mcp
 description: >
-  Full PIU API management toolkit — 57 MCP tools for managing projects, collections,
+  Full PIU API management toolkit — 58 MCP tools for managing projects, collections,
   requests, environments, data models, execution, search, sync, and OpenAPI generation.
   Use this skill whenever you need to interact with PIU — whether creating projects,
   sending API requests, managing environments, querying the knowledge graph, generating
@@ -11,7 +11,7 @@ description: >
 
 # PIU MCP Toolkit
 
-PIU exposes 57 MCP tools via Streamable HTTP at `http://127.0.0.1:3333/mcp`. The CLI handles session management automatically.
+PIU exposes 58 MCP tools via Streamable HTTP at `http://127.0.0.1:3333/mcp`. The CLI handles session management automatically.
 
 ## Prerequisites
 
@@ -26,7 +26,7 @@ This skill bundles `scripts/piu.ts` (relative to this SKILL.md). Run it with Bun
 bun scripts/piu.ts <command> [args...]
 ```
 
-All commands that take structured input accept a JSON string argument. All output is JSON.
+Run from this skill directory. Set `PIU_MCP_URL` to override the endpoint. The CLI handles JSON and SSE responses, reports HTTP, RPC and MCP tool errors on stderr and exits nonzero on failure. Structured arguments use JSON. Batch commands read stdin. Most results are JSON, while summaries, verification and diagrams can be plain text. Treat responses and environment values as sensitive.
 
 ## Projects (6 tools)
 
@@ -41,7 +41,7 @@ bun scripts/piu.ts delete-project <project_id>
 The `overview` and `tree` workflow commands provide formatted summaries:
 ```bash
 bun scripts/piu.ts overview <project_id>   # Compact summary
-bun scripts/piu.ts tree <project_id>        # Full tree with envs, collections, methods
+bun scripts/piu.ts tree <project_id>        # Environment and nested collection counts, method totals
 ```
 
 ## Collections (5 tools)
@@ -56,17 +56,19 @@ bun scripts/piu.ts delete-collection <collection_id>
 
 Collections support nesting via `parent_id` and shared headers via `shared_headers` (JSON string).
 
-## Requests (6 tools + search)
+## Requests (6 tools)
 
 ```bash
 bun scripts/piu.ts list-requests <collection_id>
 bun scripts/piu.ts get-request <request_id>
 bun scripts/piu.ts create-request '{"collection_id":"...","name":"Login","config":{"method":"POST","url":"/login","headers":[],"params":[],"body":{"type":"json","content":"{\"username\":\"admin\"}"},"auth":{"type":"none"},"description":"Authenticate user"}}'
-bun scripts/piu.ts update-request '{"request_id":"...","config":{"method":"POST","url":"/login","body":{"type":"json","content":"{}"}}}'
+bun scripts/piu.ts update-request '{"request_id":"...","name":"Sign in"}'
 bun scripts/piu.ts delete-request <request_id>
 bun scripts/piu.ts duplicate-request <request_id>
 bun scripts/piu.ts search <project_id> <query> [method]
 ```
+
+`search` filters `get_api_surface` endpoints locally by name or path substring and optional HTTP method. When updating a config, preserve the complete existing config including auth and model links.
 
 ### Request config shape
 
@@ -106,11 +108,11 @@ Activate an environment before executing requests — it sets the host URL for U
 Response hooks auto-extract values from HTTP responses and write them to environment variables. Use these to set up auth token flows (e.g., login → extract token → set variable).
 
 ```bash
-bun scripts/piu.ts tool create_hook '{"environment_id":"...","source_request_id":"LOGIN_REQ_ID","response_location":"body","selector":"data.token","target_variable_ids":["VAR_ID_1","VAR_ID_2"],"expires_in":3600000,"array_strategy":"first"}'
-bun scripts/piu.ts tool list_hooks '{"environment_id":"..."}'
-bun scripts/piu.ts tool get_hook '{"hook_id":"..."}'
-bun scripts/piu.ts tool update_hook '{"hook_id":"...","selector":"data.access_token","enabled":true}'
-bun scripts/piu.ts tool delete_hook '{"hook_id":"..."}'
+bun scripts/piu.ts create-hook '{"environment_id":"...","source_request_id":"LOGIN_REQ_ID","response_location":"body","selector":"data.token","target_variable_ids":["VAR_ID_1","VAR_ID_2"],"expires_in":3600000,"array_strategy":"first"}'
+bun scripts/piu.ts list-hooks ENV_ID
+bun scripts/piu.ts get-hook HOOK_ID
+bun scripts/piu.ts update-hook '{"hook_id":"...","selector":"data.access_token","enabled":true}'
+bun scripts/piu.ts delete-hook HOOK_ID
 ```
 
 ### Hook fields
@@ -121,7 +123,7 @@ bun scripts/piu.ts tool delete_hook '{"hook_id":"..."}'
 - **target_variable_ids** — Variable IDs to update with extracted value (get IDs from `set-vars` response)
 - **value_template** — Transform template, default `"{{value}}"`
 - **expires_in** — TTL in **milliseconds** (e.g. 3600000 = 1 hour). Sets variable `expires_at`
-- **array_strategy** — `"pick"` (UI picker), `"first"`, or `"last"`. Note: only `"pick"` is fully implemented in the UI; `"first"`/`"last"` are stored but not yet executed at runtime
+- **array_strategy** — `"pick"` (UI picker), `"first"`, or `"last"`. Automatic execution supports `first` and `last`. An array requiring `pick` is skipped with a warning.
 
 ### Hook workflow
 
@@ -135,12 +137,12 @@ bun scripts/piu.ts tool delete_hook '{"hook_id":"..."}'
 Update a single variable without replacing all variables in the environment.
 
 ```bash
-bun scripts/piu.ts tool update_variable '{"variable_id":"...","value":"new-token","match_paths":"[\"/admin/*\"]","target_location":"auth-bearer"}'
+bun scripts/piu.ts update-variable '{"variable_id":"...","value":"new-token","match_paths":"[\"/admin/*\"]","target_location":"auth-bearer"}'
 ```
 
 Fields: `value`, `match_paths` (JSON array of globs), `target_location` (header, url-param, url-path, body, auth-bearer, auth-basic-username, auth-basic-password, auth-custom), `expires_at` (epoch ms), `priority` (integer), `enabled` (boolean). All optional — only provided fields are updated.
 
-## Data Models (11 tools)
+## Data Models (8 tools)
 
 Models define typed schemas for request/response bodies. They support single-parent inheritance and multi-mixin composition.
 
@@ -148,7 +150,7 @@ Models define typed schemas for request/response bodies. They support single-par
 bun scripts/piu.ts list-models <project_id>
 bun scripts/piu.ts get-model <model_id>
 bun scripts/piu.ts create-model '{"project_id":"...","name":"LoginRequest","description":"Auth payload","fields":[{"name":"username","field_type":"string","required":true,"example":"admin"},{"name":"password","field_type":"string","required":true}]}'
-bun scripts/piu.ts update-model '{"model_id":"...","name":"NewName","fields":[...]}'
+bun scripts/piu.ts update-model '{"model_id":"...","name":"NewName"}'
 bun scripts/piu.ts delete-model <model_id>
 bun scripts/piu.ts generate-body <model_id>
 bun scripts/piu.ts validate '{"model_id":"...","response_body":"{\"code\":0,\"data\":{}}"}'
@@ -164,7 +166,7 @@ Field types: `string`, `integer`, `number`, `boolean`, `array`, `object`, `file`
 bun scripts/piu.ts create-model '{"project_id":"...","name":"PaginatedResponse","parent_model_id":"BASE_MODEL_ID","fields":[{"name":"items","field_type":"array"}]}'
 
 # Or use mixins for composition
-bun scripts/piu.ts create-model '{"project_id":"...","name":"UserList","mixin_model_ids":["PAGINATION_ID","SEARCH_ID"],"fields":[...]}'
+bun scripts/piu.ts create-model '{"project_id":"...","name":"UserList","mixin_model_ids":["PAGINATION_ID","SEARCH_ID"],"fields":[]}'
 ```
 
 `resolve-fields` returns all fields including inherited and mixin fields in linearized order.
@@ -188,9 +190,11 @@ bun scripts/piu.ts request-models <request_id>    # Get linked request + respons
 bun scripts/piu.ts execute <request_id>
 ```
 
-Resolves URL (`env.host + collection.prefix + request.url`), interpolates `{{variables}}`, injects auth, sends HTTP via reqwest, and returns status, headers, body, timing. Execute resolves variables, injects auth, sends the request, and **fires response hooks** — any hook whose source request matches will extract values and update target variables automatically.
+Resolves URL (`env.host + collection.prefix + request.url`), interpolates `{{variables}}`, injects auth, sends HTTP via reqwest, and returns status, headers, body, timing. Inspect `request_context.hooks_fired` and `request_context.hook_warnings`. Execution and verification send real requests and can update variables.
 
 ### Batch verification
+
+`verify` visits root and nested GET requests. HTTP 200–399 without hook warnings passes. Failures set a nonzero exit status.
 
 ```bash
 bun scripts/piu.ts verify <project_id>    # Execute all GET requests, report pass/fail
@@ -227,7 +231,7 @@ bun scripts/piu.ts changelog '{"entity_type":"request","entity_id":"...","limit"
 bun scripts/piu.ts diff-sync <project_id> <repo_path>  # Compare repo HEAD vs PIU commit
 ```
 
-Every entity tracks `source_commit_id`. `sync-status` flags entities whose commit differs from the project-level commit.
+`get_sync_status` compares collections and requests (including root requests) with the project commit. When that commit exists, missing or different entity commits set `is_stale`. Use `tool get_sync_status '{"project_id":"..."}'` for raw data including `summary.is_synced`, which also requires repository and commit metadata.
 
 ## OpenAPI (2 tools)
 
@@ -236,9 +240,9 @@ bun scripts/piu.ts generate-spec <project_id>   # Generate OpenAPI 3.1 spec from
 bun scripts/piu.ts get-spec <project_id>         # Retrieve previously generated spec
 ```
 
-## Batch Operations (5 tools)
+## Batch operations (2 MCP tools and 3 client workflows)
 
-All batch commands read JSON from stdin.
+All batch commands read JSON from stdin. Successful rows may persist after errors. `batch-requests` skips matching collection/name/method/normalized URL tuples, reports item errors on stderr, continues and returns total, created, skipped and failed counts. `batch-collections` and `batch-update-bodies` stop on MCP errors. Send complete replacement configs. `batch-models` and `batch-links` output server results including `errors`. Failed request rows or nonempty model/link errors set a nonzero exit status.
 
 ```bash
 # Batch create requests
@@ -251,40 +255,49 @@ cat cols.json | bun scripts/piu.ts batch-collections
 
 # Batch update request configs
 cat updates.json | bun scripts/piu.ts batch-update-bodies
-# Input: [{"request_id":"...","name":"Login","config":{...}}]
+# Input: [{"request_id":"...","name":"Login","config":{"method":"GET","url":"/list"}}]
 
 # Batch create models
 cat models.json | bun scripts/piu.ts batch-models
-# Input: {"project_id":"...","models":[{"name":"LoginRequest","fields":[...]}]}
+# Input: {"project_id":"...","models":[{"name":"LoginRequest","fields":[]}]}
 
 # Batch link models to requests
 cat links.json | bun scripts/piu.ts batch-links
 # Input: [{"request_id":"...","model_type":"request","model_id":"..."}]
 ```
 
+## Hyperf import (1 tool)
+
+```bash
+bun scripts/piu.ts import-hyperf-scan PROJECT_ID < scan.json
+```
+
+`import_hyperf_scan` takes `project_id` and `scan_json` as text. Supply a scanner string, nonempty models with stable keys and unique names, and optional routes with method, full path and model keys. Create requests first. Model merges, links to existing requests and changelog entries share a transaction. Unchanged models retain their versions. Review `warnings` for ambiguous matches, preserved conflicts or post-commit relation refresh failures. A route parser array alone is insufficient.
+
 ## Generic Tool Call
 
-For any MCP tool not covered by a named command:
+Pass the exact Rust tool arguments. For example, raw request config and model fields are JSON strings, while environment variables and hook target IDs are arrays.
 
 ```bash
 bun scripts/piu.ts tool <tool_name> '<json_args>'
 bun scripts/piu.ts tool search_entities '{"query":"auth","entity_type":"request"}'
 ```
 
-## All 57 MCP Tools
+## All 58 MCP Tools
 
 | Domain | Tools |
 |--------|-------|
 | Projects (6) | `list_projects`, `get_project`, `get_project_overview`, `create_project`, `update_project`, `delete_project` |
 | Collections (5) | `list_collections`, `get_collection`, `create_collection`, `update_collection`, `delete_collection` |
 | Requests (6) | `list_requests`, `get_request`, `create_request`, `update_request`, `delete_request`, `duplicate_request` |
-| Environments (8) | `list_environments`, `get_environment`, `create_environment`, `update_environment`, `delete_environment`, `set_active_environment`, `list_env_variables`, `set_env_variables`, `update_variable` |
+| Environments and variables (9) | `list_environments`, `get_environment`, `create_environment`, `update_environment`, `delete_environment`, `set_active_environment`, `list_env_variables`, `set_env_variables`, `update_variable` |
 | Hooks (5) | `create_hook`, `list_hooks`, `get_hook`, `update_hook`, `delete_hook` |
 | Models (8) | `list_models`, `get_model`, `create_model`, `update_model`, `delete_model`, `generate_body_from_model`, `validate_response_against_model`, `resolve_model_fields` |
 | Model Batch (2) | `batch_create_models`, `batch_link_models` |
 | Model Relations (3) | `get_model_relations`, `get_model_hierarchy`, `get_model_diagram` |
 | Linking (3) | `link_model_to_request`, `unlink_model_from_request`, `get_request_models` |
 | Execution (1) | `execute_request` |
-| Search (6) | `search_requests`, `search_entities`, `find_related_entities`, `get_entity_detail`, `get_api_surface`, `get_project_summary` |
+| Search (5) | `search_entities`, `find_related_entities`, `get_entity_detail`, `get_api_surface`, `get_project_summary` |
+| Hyperf (1) | `import_hyperf_scan` |
 | Sync (2) | `get_sync_status`, `get_changelog` |
 | OpenAPI (2) | `generate_openapi_spec`, `get_openapi_spec` |

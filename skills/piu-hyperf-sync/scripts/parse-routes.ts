@@ -3,13 +3,13 @@
  * Parse Hyperf `describe:routes` ASCII table output → JSON.
  *
  * Usage:
- *   php bin/hyperf.php describe:routes | bun parse-routes.ts
+ *   (cd "$CLEAN_COPY" && php bin/hyperf.php describe:routes) | bun parse-routes.ts
  *   bun parse-routes.ts < routes.txt
  *
  * Output: JSON array of route objects:
  *   [{"server":"http","method":"POST","uri":"/user/task/create",
  *     "action":"App\\Controller\\User\\UserTaskController::create",
- *     "middleware":["CorsMiddleware","AuthToken"]}]
+ *     "middleware":["AuthToken"]}]
  */
 
 import { stripVTControlCharacters } from "node:util"

@@ -21,10 +21,10 @@ Scans a frontend repository for HTTP API calls and cross-references them against
 This skill bundles `scripts/piu.ts` (relative to this SKILL.md):
 
 ```bash
-bun scripts/piu.ts <command> [args...]     # MCP client (46 tools)
+bun scripts/piu.ts <command> [args...]     # MCP client (58 MCP tools)
 ```
 
-For full tool reference, see the **piu-mcp** skill.
+Run from this skill directory with Bun and Piu's MCP server enabled. Set `PIU_MCP_URL` if the server differs from `http://127.0.0.1:3333/mcp`. See [piu-mcp](../piu-mcp/SKILL.md) for the tool reference. In the Piu repository, `skills/piu-mcp` is a tracked symlink to `.agents/skills/piu-mcp`. Use `bun scripts/piu.ts --help` for the bundled CLI.
 
 ## Prerequisites
 
@@ -41,22 +41,22 @@ bun scripts/piu.ts get-project PROJECT_ID
 ```
 
 ```bash
-cd /path/to/frontend/repo
+REPO=/path/to/frontend/repo
 OLD_COMMIT="<from PIU description>"
-NEW_COMMIT=$(git rev-parse HEAD)
+NEW_COMMIT=$(git -C "$REPO" rev-parse HEAD)
 
 if [ "$OLD_COMMIT" = "$NEW_COMMIT" ]; then
   echo "No frontend changes since last audit"
-  exit 0
+  # Check for Piu contract changes before skipping
 fi
 
 # Get changed API-related files
-git diff --name-only "$OLD_COMMIT" "$NEW_COMMIT" | grep -E '(api|service|hook|store|lib|utils)/'
+git -C "$REPO" diff --name-only "$OLD_COMMIT" "$NEW_COMMIT"
 ```
 
 | Scenario | Action |
 |----------|--------|
-| Same commit | Skip audit |
+| Same commit and unchanged Piu contracts | Skip audit |
 | Changed but no API files | Update commit marker only |
 | API-related files changed | Incremental re-audit (scan changed files only) |
 | No previous audit | Full audit (Step 1) |
@@ -64,10 +64,10 @@ git diff --name-only "$OLD_COMMIT" "$NEW_COMMIT" | grep -E '(api|service|hook|st
 ## Step 1: Clone & Identify Frontend Framework
 
 ```bash
-TMPDIR=$(mktemp -d /tmp/piu-frontend-sync-XXXXX)
-git clone --depth 1 <url> "$TMPDIR/repo"
-cd "$TMPDIR/repo"
-COMMIT=$(git rev-parse HEAD)
+SYNC_TMP=$(mktemp -d /tmp/piu-frontend-sync-XXXXXX)
+git clone --depth 1 <url> "$SYNC_TMP/repo"
+REPO="$SYNC_TMP/repo"
+COMMIT=$(git -C "$REPO" rev-parse HEAD)
 ```
 
 Detect from `package.json`:
@@ -110,13 +110,13 @@ Skip: `**/*.test.*`, `**/*.spec.*`, `**/__tests__/**`, `**/__mocks__/**`
 ## Step 3: Cross-Reference Against PIU
 
 ```bash
-# Full project tree with all requests
+# Collection tree and counts
 bun scripts/piu.ts tree PROJECT_ID
 
 # Search for specific endpoints
 bun scripts/piu.ts search PROJECT_ID "/users" POST
 
-# Or use the knowledge graph for semantic search
+# Or use the knowledge graph for keyword search
 bun scripts/piu.ts search-entities '{"query":"user authentication","project_id":"PROJECT_ID","entity_type":"request"}'
 
 # API surface summary
@@ -125,7 +125,7 @@ bun scripts/piu.ts api-surface PROJECT_ID
 
 Match each frontend call against PIU requests by:
 1. **Method match** — HTTP method must be identical
-2. **Path match** — Normalize paths (strip `/api` prefix, resolve `:param` ↔ `{{param}}`)
+2. **Path match** — Normalize paths (account for any confirmed `/api` base prefix, resolve `:param` ↔ `{{param}}`)
 
 Categorize:
 - **MATCHED** — Frontend call has a PIU request
@@ -155,7 +155,7 @@ Compare field-by-field:
 If the backend is running, validate actual responses:
 
 ```bash
-# Execute a request
+# Only with authorization. Execution sends real traffic and may update variables through hooks.
 bun scripts/piu.ts execute REQUEST_ID
 
 # Validate response against linked model
@@ -168,7 +168,7 @@ bun scripts/piu.ts verify PROJECT_ID
 ## Step 5: Report
 
 ```bash
-rm -rf "$TMPDIR"
+rm -rf "$SYNC_TMP"
 ```
 
 ```
@@ -227,17 +227,19 @@ bun scripts/piu.ts find-related request REQUEST_ID
 
 ## Update Audit Marker
 
-After audit, store the frontend commit in PIU project description:
+For a read-only audit, leave Piu unchanged. When tracking is requested, preserve the existing description, replace the audit marker after success and leave the backend `source_commit_id` intact. Substitute the preserved text for the ellipsis.
 ```bash
 bun scripts/piu.ts update-project '{"project_id":"PROJECT_ID","description":"...\nFrontend audit: <COMMIT> @ <TIMESTAMP> from <REPO_URL>"}'
 ```
 
+Remove only the temporary clone created for this audit.
+
 ## Notes
 
-- Normalize paths before comparison: strip `/api` prefix, convert `:param` to `{{param}}`
+- Normalize paths before comparison: account for any confirmed `/api` base prefix, convert `:param` to `{{param}}`
 - Resolve base URL configuration before matching
 - For monorepo frontends, ask which app to analyze
 - Use `api-surface` for a quick view of all PIU endpoints to compare against
-- Use `search-entities` for semantic search when path matching is ambiguous
+- Use `search-entities` for keyword search when path matching is ambiguous
 - Use `find-related` to trace entity relationships after auto-fix
 - Use `model-mermaid` to visualize the API contract between frontend and backend

@@ -357,7 +357,7 @@ pub fn describe_project(
 pub async fn rebuild_project_descriptions(project_id: &str) -> DbResult<()> {
     // Phase 1: Load all source data (acquire lock, read, release)
     let (project, collections, all_requests, models, environments, env_vars_map) = {
-        let conn = get_connection()?.lock().await;
+        let conn = get_connection().await?;
 
         // Load project
         let project = {
@@ -640,10 +640,10 @@ pub async fn rebuild_project_descriptions(project_id: &str) -> DbResult<()> {
 
     // Phase 3: Write descriptions in a transaction (re-acquire lock)
     {
-        let conn = get_connection()?.lock().await;
-        conn.execute("BEGIN", ()).await?;
+        let conn = get_connection().await?;
+        let tx = super::begin_immediate(&conn).await?;
 
-        let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+        {
             // Delete existing descriptions for this project
             conn.execute(
                 "DELETE FROM entity_descriptions WHERE project_id = ?1",
@@ -659,20 +659,8 @@ pub async fn rebuild_project_descriptions(project_id: &str) -> DbResult<()> {
                 )
                 .await?;
             }
-
-            Ok(())
         }
-        .await;
-
-        match result {
-            Ok(()) => {
-                conn.execute("COMMIT", ()).await?;
-            }
-            Err(e) => {
-                let _ = conn.execute("ROLLBACK", ()).await;
-                return Err(e);
-            }
-        }
+        tx.commit().await?;
     }
 
     Ok(())

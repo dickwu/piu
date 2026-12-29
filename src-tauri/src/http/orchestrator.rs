@@ -96,6 +96,27 @@ pub struct ResolvedRequest {
     pub variables_evaluated: usize,
 }
 
+/// Prepend enabled collection headers unless the request overrides them.
+/// Return the number prepended so the MCP preview can identify their source.
+pub(crate) fn merge_shared_headers(
+    config: &mut RequestConfig,
+    mut shared: Vec<KeyValuePair>,
+) -> usize {
+    let request_keys: std::collections::HashSet<_> = config
+        .headers
+        .iter()
+        .filter(|h| h.enabled && !h.key.is_empty())
+        .map(|h| h.key.to_ascii_lowercase())
+        .collect();
+    shared.retain(|h| {
+        h.enabled && !h.key.is_empty() && !request_keys.contains(&h.key.to_ascii_lowercase())
+    });
+    let count = shared.len();
+    shared.append(&mut config.headers);
+    config.headers = shared;
+    count
+}
+
 pub async fn resolve_request(
     app: Option<&tauri::AppHandle>,
     request_id: &str,
@@ -139,25 +160,7 @@ pub async fn resolve_request(
         let shared_headers: Vec<KeyValuePair> = serde_json::from_str(&col.shared_headers)
             .map_err(|e| format!("Invalid shared headers: {e}"))?;
 
-        let request_header_keys: std::collections::HashSet<String> = config
-            .headers
-            .iter()
-            .filter(|h| h.enabled && !h.key.is_empty())
-            .map(|h| h.key.to_lowercase())
-            .collect();
-
-        let extra_headers: Vec<KeyValuePair> = shared_headers
-            .into_iter()
-            .filter(|h| {
-                h.enabled
-                    && !h.key.is_empty()
-                    && !request_header_keys.contains(&h.key.to_lowercase())
-            })
-            .collect();
-
-        let mut merged = extra_headers;
-        merged.extend(config.headers);
-        config.headers = merged;
+        merge_shared_headers(&mut config, shared_headers);
     }
 
     // 4. Resolve environment (host only) and targeted variables

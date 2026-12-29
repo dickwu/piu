@@ -95,7 +95,7 @@ pub async fn replace_project_graph(
     nodes: &[GraphNode],
     edges: &[GraphEdge],
 ) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     // 1. Read existing node positions into a HashMap before deleting
     let mut rows = conn
@@ -117,9 +117,9 @@ pub async fn replace_project_graph(
     drop(rows);
 
     // 2. Transaction: delete old data, insert new data
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let tx = crate::db::begin_immediate(&conn).await?;
 
-    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+    {
         // Delete edges first (FK references nodes)
         conn.execute(
             "DELETE FROM graph_edges WHERE project_id = ?1",
@@ -180,26 +180,14 @@ pub async fn replace_project_graph(
             )
             .await?;
         }
-
-        Ok(())
     }
-    .await;
-
-    match result {
-        Ok(()) => {
-            conn.execute("COMMIT", ()).await?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute("ROLLBACK", ()).await;
-            Err(e)
-        }
-    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// List all graph nodes for a project.
 pub async fn list_graph_nodes(project_id: &str) -> DbResult<Vec<GraphNode>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT id, project_id, entity_type, entity_id, label, properties, size, color, fx, fy, fz, created_at
@@ -231,7 +219,7 @@ pub async fn list_graph_nodes(project_id: &str) -> DbResult<Vec<GraphNode>> {
 
 /// List all graph edges for a project.
 pub async fn list_graph_edges(project_id: &str) -> DbResult<Vec<GraphEdge>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT id, project_id, source_id, target_id, edge_type, label, properties, created_at
@@ -263,11 +251,11 @@ pub async fn update_node_positions(updates: &[NodePositionUpdate]) -> DbResult<(
         return Ok(());
     }
 
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let tx = crate::db::begin_immediate(&conn).await?;
 
-    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+    {
         for update in updates {
             conn.execute(
                 "UPDATE graph_nodes SET fx = ?1, fy = ?2, fz = ?3 WHERE id = ?4",
@@ -275,25 +263,15 @@ pub async fn update_node_positions(updates: &[NodePositionUpdate]) -> DbResult<(
             )
             .await?;
         }
-        Ok(())
     }
-    .await;
-
-    match result {
-        Ok(()) => {
-            conn.execute("COMMIT", ()).await?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute("ROLLBACK", ()).await;
-            Err(e)
-        }
-    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Clear all graph data for a project.
 pub async fn clear_project_graph(project_id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
 
     // Edges first (FK on nodes)
     conn.execute(
@@ -308,5 +286,6 @@ pub async fn clear_project_graph(project_id: &str) -> DbResult<()> {
     )
     .await?;
 
+    tx.commit().await?;
     Ok(())
 }

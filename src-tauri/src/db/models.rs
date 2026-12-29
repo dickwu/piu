@@ -50,7 +50,132 @@ pub struct ModelField {
     pub ref_model_id: Option<String>,
 }
 
-/// Pending changelog entry to be written after a transaction commits.
+/// Project-local index for a single ordered batch. Avoid fetching entire model
+/// definitions for every parent, mixin and nested field reference.
+#[derive(Default)]
+pub(crate) struct BatchModelRefs {
+    ids: HashSet<String>,
+    by_key: HashMap<String, Option<String>>,
+    by_name: HashMap<String, String>,
+}
+
+impl BatchModelRefs {
+    pub async fn load(project_id: &str) -> DbResult<Self> {
+        let conn = get_connection().await?;
+        let mut rows = conn
+            .query(
+                "SELECT id, scan_key FROM data_models WHERE project_id = ?1",
+                turso::params![project_id],
+            )
+            .await?;
+        let mut refs = Self::default();
+        while let Some(row) = rows.next().await? {
+            let key: Option<String> = row.get(1)?;
+            refs.insert(row.get(0)?, key.as_deref(), None);
+        }
+        Ok(refs)
+    }
+
+    pub fn insert(&mut self, id: String, key: Option<&str>, name: Option<&str>) {
+        if let Some(key) = key {
+            self.by_key
+                .entry(key.to_owned())
+                .and_modify(|value| *value = None)
+                .or_insert_with(|| Some(id.clone()));
+        }
+        if let Some(name) = name {
+            self.by_name.insert(name.to_owned(), id.clone());
+        }
+        self.ids.insert(id);
+    }
+
+    pub fn validate_new_key(&self, key: &str) -> DbResult<()> {
+        if key.trim().is_empty() || self.by_key.contains_key(key) {
+            return Err("Empty or duplicate scan key in project".into());
+        }
+        Ok(())
+    }
+
+    fn scan_id(&self, key: &str) -> DbResult<String> {
+        match self.by_key.get(key) {
+            Some(Some(id)) => Ok(id.clone()),
+            Some(None) => Err(format!("Ambiguous scan key '{key}' in project").into()),
+            None => Err(format!("Unknown scan key '{key}' in project").into()),
+        }
+    }
+
+    pub fn resolve(&self, value: &str) -> DbResult<String> {
+        if self.ids.contains(value) {
+            Ok(value.to_owned())
+        } else if let Some(id) = self.by_name.get(value) {
+            Ok(id.clone())
+        } else {
+            self.scan_id(value)
+        }
+    }
+
+    pub fn mixins(&self, json: &str) -> DbResult<String> {
+        let values: Vec<String> = serde_json::from_str(json)?;
+        let ids = values
+            .iter()
+            .map(|v| self.resolve(v))
+            .collect::<DbResult<Vec<_>>>()?;
+        Ok(serde_json::to_string(&ids)?)
+    }
+
+    pub fn fields(&self, json: &str) -> DbResult<String> {
+        let mut fields: Vec<serde_json::Map<String, serde_json::Value>> =
+            serde_json::from_str(json)?;
+        for field in &mut fields {
+            field.entry("description").or_insert_with(|| "".into());
+            let mut resolved = field
+                .get("ref_model_id")
+                .and_then(|v| v.as_str())
+                .map(|id| self.resolve(id))
+                .transpose()?;
+            if let Some(key) = field.remove("ref_model_key").filter(|k| !k.is_null()) {
+                let id = self.scan_id(key.as_str().ok_or("Expected string ref_model_key")?)?;
+                if resolved.as_ref().is_some_and(|other| other != &id) {
+                    return Err("Conflicting ref_model_id and ref_model_key".into());
+                }
+                resolved = Some(id);
+            }
+            if let Some(id) = resolved {
+                field.insert("ref_model_id".into(), id.into());
+            }
+        }
+        let json = serde_json::to_string(&fields)?;
+        serde_json::from_str::<Vec<ModelField>>(&json)?;
+        Ok(json)
+    }
+}
+
+#[cfg(test)]
+mod batch_ref_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_project_scan_keys_and_batch_names_without_losing_custom_fields() {
+        let mut refs = BatchModelRefs::default();
+        refs.insert("1".into(), Some("App/User"), None);
+        refs.insert("2".into(), Some("App/Team"), Some("Team"));
+        assert_eq!(
+            refs.mixins(r#"["App/User", "Team", "2"]"#).unwrap(),
+            r#"["1","2","2"]"#
+        );
+        let json = refs.fields(r#"[{"name":"user","field_type":"object","required":true,"ref_model_key":"App/User","extra":42}]"#).unwrap();
+        let fields: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(fields[0]["ref_model_id"], "1");
+        assert_eq!(fields[0]["description"], "");
+        assert_eq!(fields[0]["extra"], 42);
+        assert!(fields[0].get("ref_model_key").is_none());
+        assert!(refs.resolve("Unknown").is_err());
+        refs.insert("3".into(), Some("App/User"), None);
+        assert!(refs.resolve("App/User").is_err());
+    }
+}
+
+/// Collected while editing entities, then written in the same transaction.
 struct PendingChangelog {
     entity_type: &'static str,
     entity_id: String,
@@ -68,7 +193,7 @@ pub async fn validate_model_refs(project_id: &str, fields_json: &str) -> DbResul
 
     for field in &fields {
         if let Some(ref ref_id) = field.ref_model_id {
-            let conn = get_connection()?.lock().await;
+            let conn = get_connection().await?;
             let mut rows = conn
                 .query(
                     "SELECT id FROM data_models WHERE id = ?1 AND project_id = ?2",
@@ -104,7 +229,8 @@ pub async fn create_model(
     scan_key: Option<&str>,
     scan_metadata: Option<&str>,
 ) -> DbResult<DataModel> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
     let now = chrono::Utc::now().timestamp_millis();
     let fields_str = fields.unwrap_or("[]").to_string();
     let mixin_str = mixin_model_ids.unwrap_or("[]").to_string();
@@ -116,9 +242,9 @@ pub async fn create_model(
     )
     .await?;
 
-    drop(conn);
-    super::changelog::insert_changelog("model", id, name, 1, "Created model", None).await?;
+    super::changelog::insert_changelog_on(&tx, "model", id, name, 1, "Created model", None).await?;
 
+    tx.commit().await?;
     Ok(DataModel {
         id: id.to_string(),
         project_id: project_id.to_string(),
@@ -145,7 +271,8 @@ pub async fn update_model(
     parent_model_id: Option<Option<&str>>,
     mixin_model_ids: Option<&str>,
 ) -> DbResult<DataModel> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
 
     let mut rows = conn
         .query(
@@ -230,8 +357,8 @@ pub async fn update_model(
         "mixin_model_ids": { "old": old_mixin_model_ids, "new": new_mixin_model_ids },
     });
 
-    drop(conn);
-    super::changelog::insert_changelog(
+    super::changelog::insert_changelog_on(
+        &tx,
         "model",
         id,
         new_name,
@@ -241,6 +368,7 @@ pub async fn update_model(
     )
     .await?;
 
+    tx.commit().await?;
     Ok(DataModel {
         id: id.to_string(),
         project_id: old_project_id,
@@ -260,16 +388,12 @@ pub async fn update_model(
 
 pub async fn delete_model(id: &str) -> DbResult<()> {
     // All DB mutations happen inside a single transaction.
-    // The inner async block collects all work; on any `?` failure the outer
-    // code executes ROLLBACK before propagating the error.
-    // Changelog writes (which need the same mutex) are deferred until after COMMIT.
 
     let now = chrono::Utc::now().timestamp_millis();
-    let pending_changelogs: Vec<PendingChangelog>;
 
     {
-        let conn = get_connection()?.lock().await;
-        conn.execute("BEGIN", ()).await?;
+        let conn = get_connection().await?;
+        let tx = super::begin_immediate(&conn).await?;
 
         let result: Result<Vec<PendingChangelog>, Box<dyn std::error::Error + Send + Sync>> =
             async {
@@ -523,9 +647,6 @@ pub async fn delete_model(id: &str) -> DbResult<()> {
                 conn.execute("DELETE FROM data_models WHERE id = ?1", turso::params![id])
                     .await?;
 
-                // Step 7: Commit
-                conn.execute("COMMIT", ()).await?;
-
                 // Enqueue the deletion changelog
                 changelogs.push(PendingChangelog {
                     entity_type: "model",
@@ -540,35 +661,26 @@ pub async fn delete_model(id: &str) -> DbResult<()> {
             }
             .await;
 
-        match result {
-            Ok(changelogs) => {
-                pending_changelogs = changelogs;
-            }
-            Err(e) => {
-                let _ = conn.execute("ROLLBACK", ()).await;
-                return Err(e);
-            }
+        for entry in result? {
+            super::changelog::insert_changelog_on(
+                &tx,
+                entry.entity_type,
+                &entry.entity_id,
+                &entry.entity_name,
+                entry.version,
+                &entry.summary,
+                entry.diff.as_deref(),
+            )
+            .await?;
         }
-    } // conn guard dropped here — mutex is free
 
-    // Write all pending changelog entries now that the mutex is released
-    for entry in pending_changelogs {
-        super::changelog::insert_changelog(
-            entry.entity_type,
-            &entry.entity_id,
-            &entry.entity_name,
-            entry.version,
-            &entry.summary,
-            entry.diff.as_deref(),
-        )
-        .await?;
+        tx.commit().await?;
     }
-
     Ok(())
 }
 
 pub async fn get_model(id: &str) -> DbResult<Option<DataModel>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT id, project_id, name, description, fields, sort_order, version, created_at, updated_at, parent_model_id, mixin_model_ids, scan_key, scan_metadata FROM data_models WHERE id = ?1",
@@ -598,7 +710,7 @@ pub async fn get_model(id: &str) -> DbResult<Option<DataModel>> {
 }
 
 pub async fn list_models(project_id: &str) -> DbResult<Vec<DataModel>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     list_models_on(&conn, project_id).await
 }
 

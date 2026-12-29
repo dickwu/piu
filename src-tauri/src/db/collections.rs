@@ -72,7 +72,7 @@ pub async fn create_collection(
     description: Option<&str>,
     source_commit_id: Option<&str>,
 ) -> DbResult<Collection> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let now = chrono::Utc::now().timestamp_millis();
 
     conn.execute(
@@ -114,7 +114,7 @@ pub async fn update_collection(
     shared_headers: Option<&str>,
     source_commit_id: Option<Option<&str>>,
 ) -> DbResult<Collection> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     // Fetch current state for diff
     let mut rows = conn
@@ -218,7 +218,7 @@ pub async fn update_collection(
 }
 
 pub async fn delete_collection(id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     // Get name for changelog
     let mut rows = conn
@@ -253,7 +253,7 @@ pub async fn delete_collection(id: &str) -> DbResult<()> {
 }
 
 pub async fn get_collection(id: &str) -> DbResult<Option<Collection>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             &format!("SELECT {} FROM collections WHERE id = ?1", SELECT_COLUMNS),
@@ -269,7 +269,7 @@ pub async fn get_collection(id: &str) -> DbResult<Option<Collection>> {
 }
 
 pub async fn list_collections(project_id: Option<&str>) -> DbResult<Vec<Collection>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = if let Some(pid) = project_id {
         conn.query(

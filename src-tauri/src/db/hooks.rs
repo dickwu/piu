@@ -95,13 +95,13 @@ pub async fn create_hook(
     array_strategy: &str,
     target_variable_ids: &[String],
 ) -> DbResult<EnvHook> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let now = chrono::Utc::now().timestamp_millis();
 
     // Wrap hook + targets in a transaction to prevent partial state on FK failure
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let tx = crate::db::begin_immediate(&conn).await?;
 
-    let result: DbResult<()> = async {
+    {
         conn.execute(
             &format!(
                 "INSERT INTO env_hooks ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, NULL, ?9, ?9)",
@@ -128,20 +128,8 @@ pub async fn create_hook(
             )
             .await?;
         }
-
-        Ok(())
     }
-    .await;
-
-    match result {
-        Ok(()) => {
-            conn.execute("COMMIT", ()).await?;
-        }
-        Err(e) => {
-            let _ = conn.execute("ROLLBACK", ()).await;
-            return Err(e);
-        }
-    }
+    tx.commit().await?;
 
     Ok(EnvHook {
         id: id.to_string(),
@@ -160,7 +148,7 @@ pub async fn create_hook(
 }
 
 pub async fn list_hooks(environment_id: &str) -> DbResult<Vec<EnvHook>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -181,7 +169,7 @@ pub async fn list_hooks(environment_id: &str) -> DbResult<Vec<EnvHook>> {
 }
 
 pub async fn list_hook_targets(hook_id: &str) -> DbResult<Vec<EnvHookTarget>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -199,7 +187,7 @@ pub async fn list_hook_targets(hook_id: &str) -> DbResult<Vec<EnvHookTarget>> {
 }
 
 pub async fn find_hook_for_variable(variable_id: &str) -> DbResult<Option<EnvHook>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -234,7 +222,7 @@ pub async fn update_hook(
     enabled: Option<bool>,
     target_variable_ids: Option<&[String]>,
 ) -> DbResult<EnvHook> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -264,9 +252,9 @@ pub async fn update_hook(
     let now = chrono::Utc::now().timestamp_millis();
 
     // Wrap update + target replacement in a transaction to prevent partial state
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let tx = crate::db::begin_immediate(&conn).await?;
 
-    let result: DbResult<()> = async {
+    {
         conn.execute(
             "UPDATE env_hooks SET source_request_id = ?1, response_location = ?2, selector = ?3, value_template = ?4, expires_in = ?5, array_strategy = ?6, enabled = ?7, updated_at = ?8 WHERE id = ?9",
             turso::params![
@@ -298,20 +286,8 @@ pub async fn update_hook(
                 .await?;
             }
         }
-
-        Ok(())
     }
-    .await;
-
-    match result {
-        Ok(()) => {
-            conn.execute("COMMIT", ()).await?;
-        }
-        Err(e) => {
-            let _ = conn.execute("ROLLBACK", ()).await;
-            return Err(e);
-        }
-    }
+    tx.commit().await?;
 
     Ok(EnvHook {
         id: current.id,
@@ -330,7 +306,7 @@ pub async fn update_hook(
 }
 
 pub async fn delete_hook(id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     conn.execute("DELETE FROM env_hooks WHERE id = ?1", turso::params![id])
         .await?;
@@ -339,7 +315,7 @@ pub async fn delete_hook(id: &str) -> DbResult<()> {
 }
 
 pub async fn get_hook_by_id(id: &str) -> DbResult<Option<EnvHook>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -356,7 +332,7 @@ pub async fn get_hook_by_id(id: &str) -> DbResult<Option<EnvHook>> {
 }
 
 pub async fn update_hook_last_executed(id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let now = chrono::Utc::now().timestamp_millis();
 
     conn.execute(
@@ -369,7 +345,7 @@ pub async fn update_hook_last_executed(id: &str) -> DbResult<()> {
 }
 
 pub async fn enabled_for_request(environment: &str, request: &str) -> DbResult<Vec<EnvHook>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn.query(
         &format!("SELECT {HOOK_SELECT} FROM env_hooks WHERE environment_id = ?1 AND source_request_id = ?2 AND enabled = 1 ORDER BY created_at, id"),
         turso::params![environment, request],
@@ -382,7 +358,7 @@ pub async fn enabled_for_request(environment: &str, request: &str) -> DbResult<V
 }
 
 pub async fn capture(hook: &EnvHook, value: &str) -> DbResult<u64> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let now = chrono::Utc::now().timestamp_millis();
     let expires = hook
         .expires_in

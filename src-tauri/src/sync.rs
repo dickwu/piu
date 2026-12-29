@@ -1046,8 +1046,7 @@ pub async fn sync_with_remote(
 
 /// Returns Ok(true) if accepted, Ok(false) if rejected (local is same/newer)
 async fn upsert_collection(col: &db::Collection, project_id: &str) -> Result<bool, String> {
-    let conn = db::get_connection().map_err(|e| e.to_string())?;
-    let conn = conn.lock().await;
+    let conn = db::get_connection().await.map_err(|e| e.to_string())?;
 
     // Check if exists
     let mut rows = conn
@@ -1107,8 +1106,7 @@ async fn upsert_collection(col: &db::Collection, project_id: &str) -> Result<boo
 }
 
 async fn upsert_request(req: &db::ApiRequest, project_id: &str) -> Result<bool, String> {
-    let conn = db::get_connection().map_err(|e| e.to_string())?;
-    let conn = conn.lock().await;
+    let conn = db::get_connection().await.map_err(|e| e.to_string())?;
 
     let mut rows = conn
         .query(
@@ -1133,8 +1131,8 @@ async fn upsert_request(req: &db::ApiRequest, project_id: &str) -> Result<bool, 
     }
 
     conn.execute(
-        "INSERT INTO api_requests (id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO api_requests (id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at, source_commit_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
             collection_id = excluded.collection_id,
             project_id = excluded.project_id,
@@ -1142,7 +1140,8 @@ async fn upsert_request(req: &db::ApiRequest, project_id: &str) -> Result<bool, 
             sort_order = excluded.sort_order,
             config = excluded.config,
             version = excluded.version,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            source_commit_id = excluded.source_commit_id
          WHERE excluded.version > api_requests.version",
         turso::params![
             req.id.clone(),
@@ -1153,7 +1152,8 @@ async fn upsert_request(req: &db::ApiRequest, project_id: &str) -> Result<bool, 
             req.config.clone(),
             req.version,
             req.created_at,
-            req.updated_at
+            req.updated_at,
+            req.source_commit_id.clone()
         ],
     )
     .await
@@ -1163,8 +1163,7 @@ async fn upsert_request(req: &db::ApiRequest, project_id: &str) -> Result<bool, 
 }
 
 async fn upsert_environment(env: &db::Environment, project_id: &str) -> Result<bool, String> {
-    let conn = db::get_connection().map_err(|e| e.to_string())?;
-    let conn = conn.lock().await;
+    let conn = db::get_connection().await.map_err(|e| e.to_string())?;
 
     let mut rows = conn
         .query(
@@ -1219,8 +1218,7 @@ async fn upsert_environment(env: &db::Environment, project_id: &str) -> Result<b
 }
 
 async fn upsert_env_variable(var: &db::EnvVariable) -> Result<bool, String> {
-    let conn = db::get_connection().map_err(|e| e.to_string())?;
-    let conn = conn.lock().await;
+    let conn = db::get_connection().await.map_err(|e| e.to_string())?;
 
     let mut rows = conn
         .query(
@@ -1279,8 +1277,7 @@ async fn upsert_env_variable(var: &db::EnvVariable) -> Result<bool, String> {
 }
 
 async fn upsert_data_model(model: &db::DataModel, project_id: &str) -> Result<bool, String> {
-    let conn = db::get_connection().map_err(|e| e.to_string())?;
-    let conn = conn.lock().await;
+    let conn = db::get_connection().await.map_err(|e| e.to_string())?;
 
     let mut rows = conn
         .query(
@@ -1356,8 +1353,7 @@ async fn is_deleted_in_changelog(entity_type: &str, entity_id: &str) -> bool {
 }
 
 async fn apply_deletion(entity_type: &str, entity_id: &str) -> Result<(), String> {
-    let conn = db::get_connection().map_err(|e| e.to_string())?;
-    let conn = conn.lock().await;
+    let conn = db::get_connection().await.map_err(|e| e.to_string())?;
 
     let sql = match entity_type {
         "collection" => "DELETE FROM collections WHERE id = ?1",
@@ -1394,8 +1390,7 @@ async fn detect_scoped_deletions(
 
     // Pass 1: Under lock, find which remote entities are missing locally
     let missing_from_local: Vec<(String, String)> = {
-        let conn = db::get_connection()?;
-        let db_conn = conn.lock().await;
+        let db_conn = db::get_connection().await?;
         let mut missing = Vec::new();
 
         for &(entity_type, table) in entity_table_map {

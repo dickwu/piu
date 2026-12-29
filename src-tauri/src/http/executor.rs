@@ -1,4 +1,4 @@
-use super::types::{HttpResponse, RequestConfig, ResponseTiming};
+use super::types::{AuthValue, HttpResponse, RequestConfig, ResponseTiming};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -61,27 +61,12 @@ pub async fn execute(config: &RequestConfig) -> Result<HttpResponse, String> {
     }
 
     // Apply authentication (values already resolved by the resolver)
-    match config.auth.auth_type.as_str() {
-        "bearer" => {
-            if let Some(ref token) = config.auth.token {
-                request = request.header("Authorization", format!("Bearer {}", token));
-            }
-        }
-        "basic" => {
-            if let (Some(ref username), Some(ref password)) =
-                (&config.auth.username, &config.auth.password)
-            {
-                request = request.basic_auth(username, Some(password));
-            }
-        }
-        "api_key" => {
-            if let (Some(ref header_name), Some(ref header_value)) =
-                (&config.auth.header_name, &config.auth.header_value)
-            {
-                request = request.header(header_name.as_str(), header_value.as_str());
-            }
-        }
-        _ => {} // "none" or unknown
+    if let Some((name, value)) = config.auth.header() {
+        request = match value {
+            AuthValue::Bearer(token) => request.header(name, format!("Bearer {}", token)),
+            AuthValue::Basic(username, password) => request.basic_auth(username, Some(password)),
+            AuthValue::Raw(value) => request.header(name, value),
+        };
     }
 
     // Apply body for methods that support it (content already resolved by the resolver)

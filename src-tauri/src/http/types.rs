@@ -57,6 +57,30 @@ pub struct AuthConfig {
     pub header_value: Option<String>,
 }
 
+pub(crate) enum AuthValue<'a> {
+    Bearer(&'a str),
+    Basic(&'a str, &'a str),
+    Raw(&'a str),
+}
+
+impl AuthConfig {
+    /// Use the same completeness checks for execution and the masked MCP preview.
+    pub(crate) fn header(&self) -> Option<(&str, AuthValue<'_>)> {
+        match self.auth_type.as_str() {
+            "bearer" => Some(("Authorization", AuthValue::Bearer(self.token.as_deref()?))),
+            "basic" => Some((
+                "Authorization",
+                AuthValue::Basic(self.username.as_deref()?, self.password.as_deref()?),
+            )),
+            "api_key" => Some((
+                self.header_name.as_deref()?,
+                AuthValue::Raw(self.header_value.as_deref()?),
+            )),
+            _ => None,
+        }
+    }
+}
+
 fn default_auth_type() -> String {
     "none".to_string()
 }

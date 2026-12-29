@@ -38,7 +38,7 @@ pub async fn insert_changelog(
     summary: &str,
     diff: Option<&str>,
 ) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     insert_changelog_on(
         &conn,
         entity_type,
@@ -78,7 +78,7 @@ pub async fn get_changelog(
     limit: i64,
     offset: i64,
 ) -> DbResult<Vec<ChangelogEntry>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = match (entity_type, entity_id) {
         (Some(et), Some(ei)) => {

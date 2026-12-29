@@ -98,7 +98,7 @@ pub async fn create_environment(
     project_id: Option<&str>,
     host: Option<&str>,
 ) -> DbResult<Environment> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let now = chrono::Utc::now().timestamp_millis();
 
     conn.execute(
@@ -132,7 +132,7 @@ pub async fn update_environment(
     name: Option<&str>,
     host: Option<Option<&str>>,
 ) -> DbResult<Environment> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -191,7 +191,7 @@ pub async fn update_environment(
 }
 
 pub async fn delete_environment(id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -225,7 +225,7 @@ pub async fn delete_environment(id: &str) -> DbResult<()> {
 }
 
 pub async fn list_environments(project_id: Option<&str>) -> DbResult<Vec<Environment>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = if let Some(pid) = project_id {
         conn.query(
@@ -256,7 +256,8 @@ pub async fn list_environments(project_id: Option<&str>) -> DbResult<Vec<Environ
 }
 
 pub async fn set_active_environment(id: &str, project_id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
 
     // Deactivate all environments in this project
     conn.execute(
@@ -272,11 +273,12 @@ pub async fn set_active_environment(id: &str, project_id: &str) -> DbResult<()> 
     )
     .await?;
 
+    tx.commit().await?;
     Ok(())
 }
 
 pub async fn get_active_environment(project_id: &str) -> DbResult<Option<Environment>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             &format!(
@@ -298,7 +300,8 @@ pub async fn set_env_variables(
     environment_id: &str,
     variables: Vec<EnvVariableTuple>,
 ) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
     let now = chrono::Utc::now().timestamp_millis();
 
     // Upsert-by-key: preserve existing variable IDs so that FK references
@@ -378,6 +381,7 @@ pub async fn set_env_variables(
         }
     }
 
+    tx.commit().await?;
     Ok(())
 }
 
@@ -390,7 +394,7 @@ pub async fn update_env_variable(
     priority: Option<i64>,
     enabled: Option<bool>,
 ) -> DbResult<EnvVariable> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     // Read current row
     let mut rows = conn
@@ -460,7 +464,7 @@ fn env_variable_from_row(
 }
 
 pub async fn list_env_variables(environment_id: &str) -> DbResult<Vec<EnvVariable>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT id, environment_id, key, value, enabled, match_paths, target_location, expires_at, priority, created_at, updated_at FROM env_variables WHERE environment_id = ?1 ORDER BY priority DESC, key",

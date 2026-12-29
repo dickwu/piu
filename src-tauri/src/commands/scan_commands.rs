@@ -121,9 +121,9 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
     if crate::db::get_project(project_id).await?.is_none() {
         return Err(format!("Unknown project {project_id}").into());
     }
-    let conn = get_connection()?.lock().await;
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
-    let result: DbResult<()> = async {
+    let conn = get_connection().await?;
+    let tx = crate::db::begin_immediate(&conn).await?;
+    {
         let existing = crate::db::models::list_models_on(&conn, project_id).await?;
         let mut keyed = HashMap::new();
         let mut manual = HashMap::new();
@@ -133,7 +133,10 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                     return Err(format!("Ambiguous existing scan key: {key}").into());
                 }
             } else {
-                manual.entry(&model.name).or_insert_with(Vec::new).push(model);
+                manual
+                    .entry(&model.name)
+                    .or_insert_with(Vec::new)
+                    .push(model);
             }
         }
         let mut ids = HashMap::new();
@@ -159,23 +162,46 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
         for model in &scan.models {
             let id = &ids[&model.key];
             let old = matched.get(&model.key).copied();
-            let parent = model.parent_key.as_ref().and_then(|key| ids.get(key)).cloned();
-            let mixins: Vec<_> = model.mixin_keys.iter().filter_map(|key| ids.get(key)).collect();
+            let parent = model
+                .parent_key
+                .as_ref()
+                .and_then(|key| ids.get(key))
+                .cloned();
+            let mixins: Vec<_> = model
+                .mixin_keys
+                .iter()
+                .filter_map(|key| ids.get(key))
+                .collect();
             let mixin_json = serde_json::to_string(&mixins)?;
             let metadata = serde_json::json!({
                 "source_class": model.source_class,
                 "source_description": model.description,
-            }).to_string();
+            })
+            .to_string();
             let merged = merge_fields(old.map_or("[]", |m| m.fields.as_str()), &model.fields)?;
             let fields = resolve_field_refs(&merged, &ids);
             report.inheritance_chains += usize::from(parent.is_some());
             report.mixin_links += mixins.len();
-            report.field_refs += model.fields.iter().filter(|f| f.ref_model_key.as_ref().is_some_and(|key| ids.contains_key(key))).count();
+            report.field_refs += model
+                .fields
+                .iter()
+                .filter(|f| {
+                    f.ref_model_key
+                        .as_ref()
+                        .is_some_and(|key| ids.contains_key(key))
+                })
+                .count();
             let (version, summary, diff) = if let Some(old) = old {
-                let description = decide_description(&old.description, &old.scan_metadata, &model.description);
-                if old.name == model.name && old.description == description && old.fields == fields
-                    && old.scan_key.as_ref() == Some(&model.key) && old.scan_metadata.as_ref() == Some(&metadata)
-                    && old.parent_model_id == parent && old.mixin_model_ids == mixin_json {
+                let description =
+                    decide_description(&old.description, &old.scan_metadata, &model.description);
+                if old.name == model.name
+                    && old.description == description
+                    && old.fields == fields
+                    && old.scan_key.as_ref() == Some(&model.key)
+                    && old.scan_metadata.as_ref() == Some(&metadata)
+                    && old.parent_model_id == parent
+                    && old.mixin_model_ids == mixin_json
+                {
                     report.skipped.push(model.name.clone());
                     continue;
                 }
@@ -192,7 +218,11 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                     turso::params![model.name.clone(), description, fields, now, model.key.clone(), metadata, parent, mixin_json, id.as_str()],
                 ).await?;
                 report.updated.push(model.name.clone());
-                (old.version + 1, format!("Updated model '{}' from scan import", model.name), Some(diff.to_string()))
+                (
+                    old.version + 1,
+                    format!("Updated model '{}' from scan import", model.name),
+                    Some(diff.to_string()),
+                )
             } else {
                 conn.execute(
                     "INSERT INTO data_models (id, project_id, name, description, fields, created_at, updated_at,
@@ -201,20 +231,28 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                     turso::params![id.as_str(), project_id, model.name.clone(), model.description.clone(), fields, now, parent, mixin_json, model.key.clone(), metadata],
                 ).await?;
                 report.created.push(model.name.clone());
-                (1, format!("Created model '{}' from scan import", model.name), None)
+                (
+                    1,
+                    format!("Created model '{}' from scan import", model.name),
+                    None,
+                )
             };
-            crate::db::changelog::insert_changelog_on(&conn, "model", id, &model.name, version, &summary, diff.as_deref()).await?;
+            crate::db::changelog::insert_changelog_on(
+                &conn,
+                "model",
+                id,
+                &model.name,
+                version,
+                &summary,
+                diff.as_deref(),
+            )
+            .await?;
         }
         if !scan.routes.is_empty() {
             link_routes(&conn, project_id, &scan.routes, &ids, &mut report).await?;
         }
-        conn.execute("COMMIT", ()).await?;
-        Ok(())
-    }.await;
-    if let Err(error) = result {
-        let _ = conn.execute("ROLLBACK", ()).await;
-        return Err(error);
     }
+    tx.commit().await?;
     drop(conn);
     if let Err(error) = crate::db::relations::rebuild_entity_relations(project_id).await {
         report
@@ -751,6 +789,20 @@ mod tests {
         db::set_active_environment("dev", "p").await?;
         let next = resolve_request(None, "r").await?;
         assert_eq!(next.config.headers[0].value, "Bearer b");
+
+        // Force a failure after the model insert and before the scan commits.
+        db::get_connection()
+            .await?
+            .execute("DROP TABLE changelog", ())
+            .await?;
+        let single = r#"{"scanner":"hyperf","models":[{"name":"Root","key":"root"}]}"#;
+        assert!(do_import("p", single).await.is_err());
+        assert_eq!(db::list_models("p").await?.len(), 2);
+        db::get_connection()
+            .await?
+            .execute_batch(db::changelog::get_table_sql())
+            .await?;
+        assert_eq!(do_import("p", single).await?.created, ["Root"]);
         Ok(())
     }
 }

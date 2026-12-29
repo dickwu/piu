@@ -58,19 +58,21 @@ pub async fn create_request(
     config: Option<&str>,
     source_commit_id: Option<&str>,
 ) -> DbResult<ApiRequest> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
     let now = chrono::Utc::now().timestamp_millis();
     let config_str = config.unwrap_or(&default_config()).to_string();
 
-    conn.execute(
+    tx.execute(
         "INSERT INTO api_requests (id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at, source_commit_id)
          VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?6, ?7)",
         turso::params![id, collection_id, project_id, name, config_str.clone(), now, source_commit_id],
     )
     .await?;
 
-    drop(conn);
-    super::changelog::insert_changelog("request", id, name, 1, "Created request", None).await?;
+    super::changelog::insert_changelog_on(&tx, "request", id, name, 1, "Created request", None)
+        .await?;
+    tx.commit().await?;
 
     Ok(ApiRequest {
         id: id.to_string(),
@@ -94,47 +96,30 @@ pub async fn update_request(
     sort_order: Option<i64>,
     move_to_root: bool,
     source_commit_id: Option<Option<&str>>,
+    expected_version: Option<i64>,
 ) -> DbResult<ApiRequest> {
-    // Phase 1: read the current request while holding the lock
-    let (
-        old_collection_id,
-        old_project_id,
-        old_name,
-        old_sort_order,
-        old_config,
-        old_version,
+    // Keep the read, target collection lookup, write and changelog in one scope.
+    // Callers replacing a config snapshot also supply the version they edited.
+    let conn = get_connection().await?;
+    let tx = super::begin_immediate(&conn).await?;
+    let ApiRequest {
+        collection_id: old_collection_id,
+        project_id: old_project_id,
+        name: old_name,
+        sort_order: old_sort_order,
+        config: old_config,
+        version: old_version,
         created_at,
-        old_source_commit_id,
-    ) = {
-        let conn = get_connection()?.lock().await;
-
-        let mut rows = conn
-            .query(
-                "SELECT id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at, source_commit_id FROM api_requests WHERE id = ?1",
-                turso::params![id],
-            )
-            .await?;
-
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| format!("Request {} not found", id))?;
-
-        let old_col: Option<String> = row.get::<Option<String>>(1)?;
-        let old_proj: Option<String> = row.get::<Option<String>>(2)?;
-        let old_n: String = row.get(3)?;
-        let old_so: i64 = row.get(4)?;
-        let old_cfg: String = row.get(5)?;
-        let old_ver: i64 = row.get(6)?;
-        let c_at: i64 = row.get(7)?;
-        // index 8 is updated_at — intentionally skipped (not needed for update logic)
-        let old_sci: Option<String> = row.get::<Option<String>>(9)?;
-        drop(rows);
-        // Lock released here when conn is dropped
-        (
-            old_col, old_proj, old_n, old_so, old_cfg, old_ver, c_at, old_sci,
-        )
-    };
+        source_commit_id: old_source_commit_id,
+        ..
+    } = get_request_on(&tx, id)
+        .await?
+        .ok_or_else(|| format!("Request {} not found", id))?;
+    if let Some(expected) = expected_version {
+        if expected != old_version {
+            return Err(format!("Request {id} version conflict: expected {expected}, found {old_version}. Reload before saving.").into());
+        }
+    }
 
     // Determine the new collection_id
     let new_collection_id: Option<String> = if move_to_root {
@@ -145,24 +130,26 @@ pub async fn update_request(
         old_collection_id.clone()
     };
 
-    // Phase 2: resolve the new project_id (outside the DB lock to avoid deadlock with
-    // get_collection which also acquires the lock)
-    let collection_changed = new_collection_id != old_collection_id;
-    let new_project_id: String = if move_to_root || !collection_changed {
-        // Not moving to a different collection — retain current project
-        old_project_id.clone().unwrap_or_default()
-    } else if let Some(ref new_cid) = new_collection_id {
-        // Moving to a different collection — derive project_id from target collection
-        let target_col = super::collections::get_collection(new_cid).await?;
-        target_col
-            .and_then(|c| c.project_id)
-            .unwrap_or_else(|| old_project_id.clone().unwrap_or_default())
-    } else {
-        // new_collection_id is None (moved to root) — already handled above, but keep fallback
-        old_project_id.clone().unwrap_or_default()
+    let new_project_id = match new_collection_id.as_deref() {
+        Some(cid) if new_collection_id != old_collection_id => {
+            let mut rows = tx
+                .query(
+                    "SELECT project_id FROM collections WHERE id = ?1",
+                    turso::params![cid],
+                )
+                .await?;
+            let row = rows
+                .next()
+                .await?
+                .ok_or_else(|| format!("Collection {cid} not found"))?;
+            row.get::<Option<String>>(0)?
+                .ok_or_else(|| format!("Collection {cid} has no project"))?
+        }
+        _ => old_project_id
+            .clone()
+            .ok_or_else(|| format!("Request {id} has no project"))?,
     };
 
-    // Phase 3: write the update while holding the lock again
     let new_name: String = name
         .map(|s| s.to_string())
         .unwrap_or_else(|| old_name.clone());
@@ -177,8 +164,7 @@ pub async fn update_request(
     let now = chrono::Utc::now().timestamp_millis();
 
     {
-        let conn = get_connection()?.lock().await;
-        let affected = conn.execute(
+        let affected = tx.execute(
             "UPDATE api_requests SET name = ?1, config = ?2, collection_id = ?3, project_id = ?4, sort_order = ?5, version = ?6, updated_at = ?7, source_commit_id = ?8 WHERE id = ?9 AND version = ?10",
             turso::params![new_name.as_str(), new_config.as_str(), new_collection_id.as_deref(), new_project_id.as_str(), new_sort_order, new_version, now, new_source_commit_id.as_deref(), id, old_version],
         )
@@ -221,7 +207,8 @@ pub async fn update_request(
         "source_commit_id": { "old": old_source_commit_id, "new": new_source_commit_id },
     });
 
-    super::changelog::insert_changelog(
+    super::changelog::insert_changelog_on(
+        &tx,
         "request",
         id,
         &new_name,
@@ -230,6 +217,7 @@ pub async fn update_request(
         Some(&diff.to_string()),
     )
     .await?;
+    tx.commit().await?;
 
     Ok(ApiRequest {
         id: id.to_string(),
@@ -246,9 +234,10 @@ pub async fn update_request(
 }
 
 pub async fn delete_request(id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
-    let mut rows = conn
+    let tx = super::begin_immediate(&conn).await?;
+    let mut rows = tx
         .query(
             "SELECT name, version FROM api_requests WHERE id = ?1",
             turso::params![id],
@@ -262,18 +251,30 @@ pub async fn delete_request(id: &str) -> DbResult<()> {
     let version: i64 = row.get(1)?;
     drop(rows);
 
-    conn.execute("DELETE FROM api_requests WHERE id = ?1", turso::params![id])
+    tx.execute("DELETE FROM api_requests WHERE id = ?1", turso::params![id])
         .await?;
 
-    drop(conn);
-    super::changelog::insert_changelog("request", id, &name, version + 1, "Deleted request", None)
-        .await?;
+    super::changelog::insert_changelog_on(
+        &tx,
+        "request",
+        id,
+        &name,
+        version + 1,
+        "Deleted request",
+        None,
+    )
+    .await?;
+    tx.commit().await?;
 
     Ok(())
 }
 
 pub async fn get_request(id: &str) -> DbResult<Option<ApiRequest>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
+    get_request_on(&conn, id).await
+}
+
+async fn get_request_on(conn: &turso::Connection, id: &str) -> DbResult<Option<ApiRequest>> {
     let mut rows = conn
         .query(
             "SELECT id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at, source_commit_id FROM api_requests WHERE id = ?1",
@@ -300,7 +301,7 @@ pub async fn get_request(id: &str) -> DbResult<Option<ApiRequest>> {
 }
 
 pub async fn list_requests(collection_id: &str) -> DbResult<Vec<ApiRequest>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at, source_commit_id FROM api_requests WHERE collection_id = ?1 ORDER BY sort_order, name",
@@ -328,7 +329,7 @@ pub async fn list_requests(collection_id: &str) -> DbResult<Vec<ApiRequest>> {
 }
 
 pub async fn list_root_requests(project_id: &str) -> DbResult<Vec<ApiRequest>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT id, collection_id, project_id, name, sort_order, config, version, created_at, updated_at, source_commit_id FROM api_requests WHERE collection_id IS NULL AND project_id = ?1 ORDER BY sort_order, name",
@@ -355,7 +356,7 @@ pub async fn list_root_requests(project_id: &str) -> DbResult<Vec<ApiRequest>> {
 }
 
 pub async fn count_requests_in_collection(collection_id: &str) -> DbResult<i64> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT COUNT(*) FROM api_requests WHERE collection_id = ?1",

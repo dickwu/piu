@@ -10,7 +10,7 @@ pub fn get_table_sql() -> &'static str {
 }
 
 pub async fn get_app_state(key: &str) -> DbResult<Option<String>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             "SELECT value FROM app_state WHERE key = ?1",
@@ -26,7 +26,7 @@ pub async fn get_app_state(key: &str) -> DbResult<Option<String>> {
 }
 
 pub async fn set_app_state(key: &str, value: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     conn.execute(
         "INSERT INTO app_state (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = ?2",

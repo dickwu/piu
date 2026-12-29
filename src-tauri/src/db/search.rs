@@ -111,7 +111,7 @@ async fn fts_search(
     entity_type: Option<&str>,
     limit: usize,
 ) -> DbResult<Vec<SearchResult>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -156,7 +156,7 @@ async fn like_search(
     entity_type: Option<&str>,
     limit: usize,
 ) -> DbResult<Vec<SearchResult>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let like_pattern = format!("%{}%", query.trim());
 
     let mut rows = conn
@@ -201,7 +201,7 @@ pub async fn rebuild_search_index(project_id: &str) -> DbResult<()> {
 
     // Phase 1: Load all source data (acquire lock, read, release)
     let (project, collections, requests, models, environments, env_vars_map, descriptions_map) = {
-        let conn = get_connection()?.lock().await;
+        let conn = get_connection().await?;
 
         // Load project
         let project = {
@@ -486,10 +486,10 @@ pub async fn rebuild_search_index(project_id: &str) -> DbResult<()> {
 
     // Phase 3: Write to FTS in a transaction (re-acquire lock)
     {
-        let conn = get_connection()?.lock().await;
-        conn.execute("BEGIN", ()).await?;
+        let conn = get_connection().await?;
+        let tx = super::begin_immediate(&conn).await?;
 
-        let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+        {
             // Delete existing entries for this project
             conn.execute(
                 "DELETE FROM search_fts WHERE project_id = ?1",
@@ -518,20 +518,8 @@ pub async fn rebuild_search_index(project_id: &str) -> DbResult<()> {
                 )
                 .await?;
             }
-
-            Ok(())
         }
-        .await;
-
-        match result {
-            Ok(()) => {
-                conn.execute("COMMIT", ()).await?;
-            }
-            Err(e) => {
-                let _ = conn.execute("ROLLBACK", ()).await;
-                return Err(e);
-            }
-        }
+        tx.commit().await?;
     }
 
     Ok(())
@@ -557,7 +545,7 @@ pub async fn update_search_entry(
     let entry = load_single_entry(entity_type, entity_id, project_id).await?;
 
     if let Some((name, desc_text, path, method, fields_text, extra)) = entry {
-        let conn = get_connection()?.lock().await;
+        let conn = get_connection().await?;
         conn.execute(
             "INSERT INTO search_fts (name, description_text, path, method, fields_text, extra, entity_type, entity_id, project_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -587,7 +575,7 @@ async fn load_single_entry(
 ) -> DbResult<Option<(String, String, String, String, String, String)>> {
     // Load the description text from entity_descriptions
     let desc_text = {
-        let conn = get_connection()?.lock().await;
+        let conn = get_connection().await?;
         let mut rows = conn
             .query(
                 "SELECT description_text FROM entity_descriptions WHERE entity_type = ?1 AND entity_id = ?2",
@@ -605,7 +593,7 @@ async fn load_single_entry(
 
     match entity_type {
         "project" => {
-            let conn = get_connection()?.lock().await;
+            let conn = get_connection().await?;
             let mut rows = conn
                 .query(
                     "SELECT name, source_repo_url FROM projects WHERE id = ?1",
@@ -630,7 +618,7 @@ async fn load_single_entry(
             }
         }
         "collection" => {
-            let conn = get_connection()?.lock().await;
+            let conn = get_connection().await?;
             let mut rows = conn
                 .query(
                     "SELECT name, path_prefix, description FROM collections WHERE id = ?1",
@@ -656,7 +644,7 @@ async fn load_single_entry(
             }
         }
         "request" => {
-            let conn = get_connection()?.lock().await;
+            let conn = get_connection().await?;
             let mut rows = conn
                 .query(
                     "SELECT name, config FROM api_requests WHERE id = ?1",
@@ -700,7 +688,7 @@ async fn load_single_entry(
             }
         }
         "model" => {
-            let conn = get_connection()?.lock().await;
+            let conn = get_connection().await?;
             let mut rows = conn
                 .query(
                     "SELECT name, fields FROM data_models WHERE id = ?1",
@@ -741,7 +729,7 @@ async fn load_single_entry(
             }
         }
         "environment" => {
-            let conn = get_connection()?.lock().await;
+            let conn = get_connection().await?;
             let mut rows = conn
                 .query(
                     "SELECT name, host FROM environments WHERE id = ?1",
@@ -756,7 +744,7 @@ async fn load_single_entry(
 
                 // Load variable keys
                 let variable_keys = {
-                    let conn2 = get_connection()?.lock().await;
+                    let conn2 = get_connection().await?;
                     let mut var_rows = conn2
                         .query(
                             "SELECT key FROM env_variables WHERE environment_id = ?1 ORDER BY key",
@@ -794,7 +782,7 @@ async fn load_single_entry(
 // ---------------------------------------------------------------------------
 
 pub async fn delete_search_entry(entity_type: &str, entity_id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     // FTS5 delete requires matching the rowid or all indexed+unindexed columns.
     // Safest approach: delete by matching entity_type and entity_id.

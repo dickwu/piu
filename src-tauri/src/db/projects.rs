@@ -57,7 +57,7 @@ pub async fn create_project(
     source_commit_id: Option<&str>,
     backend_type: Option<&str>,
 ) -> DbResult<Project> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let now = chrono::Utc::now().timestamp_millis();
 
     conn.execute(
@@ -93,7 +93,7 @@ pub async fn update_project(
     source_commit_id: Option<Option<&str>>,
     backend_type: Option<Option<&str>>,
 ) -> DbResult<Project> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -185,7 +185,7 @@ pub async fn update_project(
 }
 
 pub async fn delete_project(id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -266,7 +266,7 @@ pub async fn delete_project(id: &str) -> DbResult<()> {
 }
 
 pub async fn get_project(id: &str) -> DbResult<Option<Project>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             &format!("SELECT {} FROM projects WHERE id = ?1", SELECT_COLUMNS),
@@ -282,7 +282,7 @@ pub async fn get_project(id: &str) -> DbResult<Option<Project>> {
 }
 
 pub async fn list_projects() -> DbResult<Vec<Project>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
     let mut rows = conn
         .query(
             &format!(

@@ -69,11 +69,11 @@ pub async fn rebuild_entity_relations(project_id: &str) -> DbResult<()> {
         super::entity_graph::extract_relations(project_id, &collections, &all_requests, &models);
 
     // Phase 3: Write to DB in a transaction
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let tx = crate::db::begin_immediate(&conn).await?;
 
-    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+    {
         // Collect all entity IDs that belong to this project so we can scope the DELETE.
         // We delete by matching source entities that belong to the project.
         // This covers project-level, collection, request, and model sources.
@@ -114,21 +114,9 @@ pub async fn rebuild_entity_relations(project_id: &str) -> DbResult<()> {
             )
             .await?;
         }
-
-        Ok(())
     }
-    .await;
-
-    match result {
-        Ok(()) => {
-            conn.execute("COMMIT", ()).await?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute("ROLLBACK", ()).await;
-            Err(e)
-        }
-    }
+    tx.commit().await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +132,7 @@ pub async fn find_related_entities(
     entity_id: &str,
     max_depth: usize,
 ) -> DbResult<Vec<RelatedEntity>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     // Bidirectional recursive CTE:
     // - Forward: follow source → target
@@ -244,7 +232,7 @@ pub async fn find_related_entities(
 
 /// Find all entities that reference the given entity as a target.
 pub async fn find_backlinks(entity_type: &str, entity_id: &str) -> DbResult<Vec<RelatedEntity>> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     let mut rows = conn
         .query(
@@ -291,7 +279,7 @@ pub async fn find_backlinks(entity_type: &str, entity_id: &str) -> DbResult<Vec<
 
 /// Delete all entity_relations rows where the entity appears as source OR target.
 pub async fn delete_entity_relations(entity_type: &str, entity_id: &str) -> DbResult<()> {
-    let conn = get_connection()?.lock().await;
+    let conn = get_connection().await?;
 
     conn.execute(
         "DELETE FROM entity_relations WHERE (source_type = ?1 AND source_id = ?2) OR (target_type = ?1 AND target_id = ?2)",

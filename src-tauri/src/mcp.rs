@@ -15,29 +15,29 @@ use tokio::sync::Mutex as TokioMutex;
 
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 
-static REBUILD_DEBOUNCE: OnceLock<TokioMutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
-    OnceLock::new();
+// One worker per project. Coalesce new changes while waiting or rebuilding,
+// but never abort a rebuild in the middle of a database transaction.
+type RebuildQueue = TokioMutex<HashMap<String, tokio::sync::mpsc::Sender<()>>>;
+static REBUILD_DEBOUNCE: OnceLock<RebuildQueue> = OnceLock::new();
 
-fn get_debounce_map() -> &'static TokioMutex<HashMap<String, tokio::task::JoinHandle<()>>> {
-    REBUILD_DEBOUNCE.get_or_init(|| TokioMutex::new(HashMap::new()))
-}
-
-fn schedule_rebuild(project_id: String) {
+fn schedule_rebuild(pid: String) {
     tokio::spawn(async move {
-        let debounce_map = get_debounce_map();
-
-        // Cancel existing pending rebuild for this project
-        {
-            let mut map = debounce_map.lock().await;
-            if let Some(handle) = map.remove(&project_id) {
-                handle.abort();
+        let queue = REBUILD_DEBOUNCE.get_or_init(|| TokioMutex::new(HashMap::new()));
+        let mut map = queue.lock().await;
+        if let Some(sender) = map.get(&pid) {
+            if !sender.is_closed() {
+                // A full channel already represents a pending rebuild.
+                let _ = sender.try_send(());
+                return;
             }
         }
+        let (sender, mut pending) = tokio::sync::mpsc::channel(1);
+        map.insert(pid.clone(), sender);
+        drop(map);
 
-        let pid = project_id.clone();
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            // Run rebuilds sequentially
+        loop {
+            let delay = std::time::Duration::from_millis(500);
+            while let Ok(Some(())) = tokio::time::timeout(delay, pending.recv()).await {}
             if let Err(e) = db::rebuild_project_descriptions(&pid).await {
                 log::warn!("Failed to rebuild descriptions for {}: {}", pid, e);
             }
@@ -47,14 +47,13 @@ fn schedule_rebuild(project_id: String) {
             if let Err(e) = db::rebuild_entity_relations(&pid).await {
                 log::warn!("Failed to rebuild relations for {}: {}", pid, e);
             }
-            // Clean up debounce map
-            let debounce_map = get_debounce_map();
-            let mut map = debounce_map.lock().await;
-            map.remove(&pid);
-        });
-
-        let mut map = debounce_map.lock().await;
-        map.insert(project_id, handle);
+            // Serialize the last check with enqueue so no update is lost.
+            let mut map = queue.lock().await;
+            if pending.try_recv().is_err() {
+                map.remove(&pid);
+                break;
+            }
+        }
     });
 }
 
@@ -178,6 +177,10 @@ struct CreateRequestParam {
 struct UpdateRequestParam {
     #[schemars(description = "The API request's unique ID")]
     request_id: String,
+    #[schemars(
+        description = "Version read before editing. Reject the update if the request changed."
+    )]
+    expected_version: Option<i64>,
     #[schemars(description = "New request name")]
     name: Option<String>,
     #[schemars(description = "New request config as JSON string")]
@@ -187,6 +190,10 @@ struct UpdateRequestParam {
     #[schemars(description = "New sort order")]
     sort_order: Option<i64>,
     #[schemars(description = "Git commit SHA (null to clear)")]
+    #[serde(
+        default,
+        deserialize_with = "crate::commands::collection_commands::deserialize_optional_nullable"
+    )]
     source_commit_id: Option<Option<String>>,
 }
 
@@ -315,6 +322,47 @@ struct ChangelogParam {
 struct SyncStatusParam {
     #[schemars(description = "The project's unique ID")]
     project_id: String,
+    /// Optional caller-verified Git ancestry relative to the recorded checkpoint.
+    ancestry: Option<CommitAncestry>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CommitAncestry {
+    checkpoint: String,
+    /// Map entity commit IDs to their relation to the checkpoint, verified with git merge-base.
+    relations: HashMap<String, CommitRelation>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum CommitRelation {
+    Behind,
+    Ahead,
+}
+
+// Commit IDs are opaque. Without a Git graph, inequality cannot establish direction.
+fn sync_status(
+    checkpoint: Option<&str>,
+    stamp: Option<&str>,
+    ancestry: Option<&CommitAncestry>,
+) -> &'static str {
+    let Some(checkpoint) = checkpoint.filter(|id| !id.trim().is_empty()) else {
+        return "untracked";
+    };
+    let Some(stamp) = stamp.filter(|id| !id.trim().is_empty()) else {
+        return "missing";
+    };
+    if stamp == checkpoint {
+        return "current";
+    }
+    match ancestry
+        .filter(|graph| graph.checkpoint == checkpoint)
+        .and_then(|graph| graph.relations.get(stamp))
+    {
+        Some(CommitRelation::Behind) => "behind",
+        Some(CommitRelation::Ahead) => "ahead",
+        None => "different",
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -396,7 +444,7 @@ struct BatchCreateModelsParam {
     #[schemars(description = "Project ID the models belong to")]
     project_id: String,
     #[schemars(
-        description = "JSON array of models to create: [{\"name\":\"User\",\"description\":\"...\",\"fields\":\"[...]\",\"parent_model_id\":\"...\",\"mixin_model_ids\":\"[...]\"}]. Models are created in order so later entries can reference earlier ones by name."
+        description = "JSON array of models to create: [{\"name\":\"User\",\"description\":\"...\",\"fields\":\"[...]\",\"parent_model_id\":\"...\",\"mixin_model_ids\":\"[...]\"}]. Optional scan_key. Fields may omit description and use ref_model_key. References resolve by project ID, scan key, or earlier batch name."
     )]
     models: String,
 }
@@ -407,6 +455,47 @@ struct BatchLinkModelsParam {
         description = "JSON array of links: [{\"request_id\":\"...\",\"model_type\":\"request\",\"model_id\":\"...\"}]"
     )]
     links: String,
+    #[serde(default)]
+    #[schemars(description = "Replace existing links. Defaults to false.")]
+    overwrite: bool,
+}
+
+fn batch_link_config(
+    json: &str,
+    key: &str,
+    model_id: &str,
+    overwrite: bool,
+) -> serde_json::Result<Option<String>> {
+    let mut config: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json)?;
+    if let Some(old) = config.get(key) {
+        if old == model_id || (!overwrite && !old.is_null() && old != "") {
+            return Ok(None);
+        }
+    }
+    config.insert(key.into(), model_id.into());
+    serde_json::to_string(&config).map(Some)
+}
+
+#[cfg(test)]
+mod batch_link_tests {
+    use super::*;
+
+    #[test]
+    fn protects_existing_links_and_rejects_invalid_configs() {
+        let default: BatchLinkModelsParam = serde_json::from_str(r#"{"links":"[]"}"#).unwrap();
+        let json = r#"{"requestModelId":"old","responseModelId":null}"#;
+        let apply = |key, overwrite| batch_link_config(json, key, "new", overwrite).unwrap();
+        assert_eq!(apply("requestModelId", default.overwrite), None);
+        let changed = apply("requestModelId", true).unwrap();
+        assert!(batch_link_config(&changed, "requestModelId", "new", true)
+            .unwrap()
+            .is_none());
+        let filled: serde_json::Value =
+            serde_json::from_str(&apply("responseModelId", false).unwrap()).unwrap();
+        assert_eq!(filled["requestModelId"], "old");
+        assert_eq!(filled["responseModelId"], "new");
+        assert!(batch_link_config("[]", "requestModelId", "new", true).is_err());
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -518,6 +607,52 @@ fn text_result(value: &impl Serialize) -> Result<CallToolResult, McpError> {
 
 fn parse_config(config_str: &str) -> serde_json::Value {
     serde_json::from_str(config_str).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn effective_headers(
+    mut config: http::types::RequestConfig,
+    shared: Vec<http::types::KeyValuePair>,
+    variables: &[db::EnvVariable],
+    api_path: &str,
+) -> Vec<serde_json::Value> {
+    let shared_count = http::orchestrator::merge_shared_headers(&mut config, shared);
+    http::resolver::resolve_and_inject(&mut config, variables, api_path);
+    let auth_name = config.auth.header().map(|(name, _)| name);
+    let mut headers = Vec::new();
+    for (i, h) in config.headers.iter().enumerate() {
+        if !h.enabled || h.key.is_empty() {
+            continue;
+        }
+        let injected = variables.iter().any(|v| {
+            v.enabled
+                && v.target_location == "header"
+                && v.key.eq_ignore_ascii_case(&h.key)
+                && http::glob_match::matches_path(&v.match_paths, api_path)
+        });
+        let source = if injected {
+            "environment"
+        } else if i < shared_count {
+            "collection"
+        } else {
+            "request"
+        };
+        let sensitive = injected
+            || auth_name.is_some_and(|name| h.key.eq_ignore_ascii_case(name))
+            || matches!(
+                h.key.to_ascii_lowercase().as_str(),
+                "authorization" | "proxy-authorization" | "cookie" | "x-api-key" | "api-key"
+            );
+        let value = if sensitive { "***" } else { &h.value };
+        headers.push(serde_json::json!({
+            "key": h.key, "value": value, "source": source, "enabled": true
+        }));
+    }
+    if let Some(name) = auth_name {
+        headers.push(serde_json::json!({
+            "key": name, "value": "***", "source": "auth", "enabled": true
+        }));
+    }
+    headers
 }
 
 fn enrich_request(req: &db::ApiRequest) -> serde_json::Value {
@@ -1084,7 +1219,7 @@ impl PiuMcp {
     }
 
     #[tool(
-        description = "Get complete details of an API request: fully parsed config (method, URL, all headers, all params, body, auth details, description), collection context (path prefix, shared headers), project info, environment context (resolved host, active variables), the fully resolved URL, effective headers (merged shared + request + auth), and which {{variables}} are used."
+        description = "Get complete details of an API request: fully parsed config (method, URL, all headers, all params, body, auth details, description), collection context (path prefix, shared headers), project info, environment context (resolved host, active variables), the fully resolved URL, effective headers (shared + request + environment + masked auth, editable config may contain secrets), and which {{variables}} are used."
     )]
     async fn get_request(
         &self,
@@ -1123,7 +1258,10 @@ impl PiuMcp {
         });
 
         // Project context
-        let project_id = col.as_ref().and_then(|c| c.project_id.as_deref());
+        let project_id = col
+            .as_ref()
+            .and_then(|c| c.project_id.as_deref())
+            .or(req.project_id.as_deref());
         let project_info = if let Some(pid) = project_id {
             let projects = db::list_projects().await.unwrap_or_default();
             projects
@@ -1156,6 +1294,8 @@ impl PiuMcp {
             }
         }
 
+        let api_path = resolved_url.trim_start_matches('/').to_owned();
+        let mut variables = Vec::new();
         // Apply environment host and load variables
         if let Some(pid) = project_id {
             if let Ok(Some(env)) = db::get_active_environment(pid).await {
@@ -1172,12 +1312,16 @@ impl PiuMcp {
                         resolved_url = format!("{}{}", host, path);
                     }
                 }
-                if let Ok(vars) = db::list_env_variables(&env.id).await {
-                    for v in &vars {
-                        if v.enabled {
-                            variables_resolved.insert(v.key.clone(), v.value.clone());
-                        }
-                    }
+                variables = db::list_env_variables(&env.id).await.map_err(mcp_err)?;
+                for v in variables.iter().filter(|v| v.enabled) {
+                    let value = if v.target_location.starts_with("auth-")
+                        || v.target_location == "header"
+                    {
+                        "***".to_owned()
+                    } else {
+                        v.value.clone()
+                    };
+                    variables_resolved.insert(v.key.clone(), value);
                 }
             }
         }
@@ -1231,64 +1375,38 @@ impl PiuMcp {
             .map(|c| serde_json::from_str(&c.shared_headers).unwrap_or_default())
             .unwrap_or_default();
 
-        let request_header_keys: std::collections::HashSet<String> = config
-            .headers
-            .iter()
-            .filter(|h| h.enabled && !h.key.is_empty())
-            .map(|h| h.key.to_lowercase())
-            .collect();
-
-        let mut effective_headers: Vec<serde_json::Value> = shared_headers
-            .iter()
-            .filter(|h| h.enabled && !h.key.is_empty() && !request_header_keys.contains(&h.key.to_lowercase()))
-            .map(|h| {
-                serde_json::json!({ "key": h.key, "value": h.value, "source": "collection", "enabled": h.enabled })
-            })
-            .collect();
-
-        for h in &config.headers {
-            if h.enabled && !h.key.is_empty() {
-                effective_headers.push(
-                    serde_json::json!({ "key": h.key, "value": h.value, "source": "request", "enabled": true }),
-                );
-            }
-        }
+        let effective_headers =
+            effective_headers(config.clone(), shared_headers, &variables, &api_path);
 
         // Parse raw config for model ID fields not in the typed struct
         let raw_config = parse_config(&req.config);
 
         // Find hooks associated with the variables used by this request
         let mut hooks_associated: Vec<serde_json::Value> = Vec::new();
-        if let Some(pid) = project_id {
-            if let Ok(Some(env)) = db::get_active_environment(pid).await {
-                if let Ok(vars) = db::list_env_variables(&env.id).await {
-                    // Build a set of variable IDs whose keys match variables_used
-                    for var in &vars {
-                        if variables_used.contains(&var.key) {
-                            if let Ok(Some(hook)) = db::find_hook_for_variable(&var.id).await {
-                                // Avoid duplicate hook entries
-                                if !hooks_associated.iter().any(|h| {
-                                    h.get("hook_id").and_then(|v| v.as_str()) == Some(&hook.id)
-                                }) {
-                                    // Look up source request name
-                                    let source_req = db::get_request(&hook.source_request_id)
-                                        .await
-                                        .ok()
-                                        .flatten();
-                                    hooks_associated.push(serde_json::json!({
-                                        "hook_id": hook.id,
-                                        "source_request_id": hook.source_request_id,
-                                        "source_request_name": source_req.as_ref().map(|r| r.name.as_str()),
-                                        "source_request_method": source_req.as_ref().map(|r| {
-                                            let c = parse_config(&r.config);
-                                            c.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_string()
-                                        }),
-                                        "selector": hook.selector,
-                                        "response_location": hook.response_location,
-                                    }));
-                                }
-                            }
-                        }
+        for var in &variables {
+            if variables_used.contains(&var.key) {
+                if let Ok(Some(hook)) = db::find_hook_for_variable(&var.id).await {
+                    // Avoid duplicate hook entries
+                    if !hooks_associated
+                        .iter()
+                        .any(|h| h.get("hook_id").and_then(|v| v.as_str()) == Some(&hook.id))
+                    {
+                        // Look up source request name
+                        let source_req = db::get_request(&hook.source_request_id)
+                            .await
+                            .ok()
+                            .flatten();
+                        hooks_associated.push(serde_json::json!({
+                            "hook_id": hook.id,
+                            "source_request_id": hook.source_request_id,
+                            "source_request_name": source_req.as_ref().map(|r| r.name.as_str()),
+                            "source_request_method": source_req.as_ref().map(|r| {
+                                let c = parse_config(&r.config);
+                                c.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_string()
+                            }),
+                            "selector": hook.selector,
+                            "response_location": hook.response_location,
+                        }));
                     }
                 }
             }
@@ -1383,6 +1501,7 @@ impl PiuMcp {
             p.sort_order,
             false,
             source_commit_id,
+            p.expected_version,
         )
         .await
         .map_err(mcp_err)?;
@@ -2536,9 +2655,13 @@ impl PiuMcp {
             }
         }
 
-        let mut config: serde_json::Value =
-            serde_json::from_str(&req.config).unwrap_or_else(|_| serde_json::json!({}));
-        config[config_key] = serde_json::Value::String(p.model_id.clone());
+        let mut config: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&req.config)
+                .map_err(|_| mcp_err("Invalid request config object"))?;
+        config.insert(
+            config_key.into(),
+            serde_json::Value::String(p.model_id.clone()),
+        );
 
         let config_str =
             serde_json::to_string(&config).map_err(|e| mcp_err(format!("JSON error: {}", e)))?;
@@ -2551,6 +2674,7 @@ impl PiuMcp {
             None,
             false,
             None,
+            Some(req.version),
         )
         .await
         .map_err(mcp_err)?;
@@ -2587,11 +2711,10 @@ impl PiuMcp {
             .map_err(mcp_err)?
             .ok_or_else(|| mcp_err(format!("Request {} not found", p.request_id)))?;
 
-        let mut config: serde_json::Value =
-            serde_json::from_str(&req.config).unwrap_or_else(|_| serde_json::json!({}));
-        if let Some(obj) = config.as_object_mut() {
-            obj.remove(config_key);
-        }
+        let mut config: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&req.config)
+                .map_err(|_| mcp_err("Invalid request config object"))?;
+        config.remove(config_key);
 
         let config_str =
             serde_json::to_string(&config).map_err(|e| mcp_err(format!("JSON error: {}", e)))?;
@@ -2604,6 +2727,7 @@ impl PiuMcp {
             None,
             false,
             None,
+            Some(req.version),
         )
         .await
         .map_err(mcp_err)?;
@@ -2749,7 +2873,16 @@ impl PiuMcp {
         let project_id = input.project_id.clone();
         let report = crate::commands::scan_commands::import_hyperf_scan(input)
             .await
-            .map_err(mcp_err)?;
+            .map_err(|error| {
+                McpError::internal_error(
+                    format!("Hyperf scan failed: {error}"),
+                    Some(serde_json::json!({
+                        "project_id": project_id,
+                        "warnings": [error],
+                        "committed": false,
+                    })),
+                )
+            })?;
         if !report.created.is_empty() || !report.updated.is_empty() {
             emit_data_changed("model", "updated", None, Some(&project_id));
         }
@@ -2760,7 +2893,7 @@ impl PiuMcp {
     }
 
     #[tool(
-        description = "Bulk create multiple data models in a project. Models are created in order so later entries can reference earlier ones by name via parent_model_id or mixin_model_ids. Returns created models with their IDs."
+        description = "Bulk create multiple data models in a project. Resolve parent, mixin and field references by model ID, scan key or earlier batch name. Returns created models with their IDs."
     )]
     async fn batch_create_models(
         &self,
@@ -2769,120 +2902,49 @@ impl PiuMcp {
         #[derive(Deserialize)]
         struct BatchModelInput {
             name: String,
+            scan_key: Option<String>,
             description: Option<String>,
             fields: Option<String>,
             parent_model_id: Option<String>,
             mixin_model_ids: Option<String>,
         }
 
+        impl BatchModelInput {
+            fn resolve(&mut self, refs: &db::models::BatchModelRefs) -> db::DbResult<()> {
+                if let Some(key) = &self.scan_key {
+                    refs.validate_new_key(key)?;
+                }
+                if let Some(parent) = &mut self.parent_model_id {
+                    *parent = refs.resolve(parent)?;
+                }
+                if let Some(mixins) = &mut self.mixin_model_ids {
+                    *mixins = refs.mixins(mixins)?;
+                }
+                if let Some(fields) = &mut self.fields {
+                    *fields = refs.fields(fields)?;
+                }
+                Ok(())
+            }
+        }
+
         let models: Vec<BatchModelInput> = serde_json::from_str(&p.models)
             .map_err(|e| mcp_err(format!("Invalid models JSON array: {}", e)))?;
 
-        // Name → ID mapping so later models can reference earlier ones by name
-        let mut name_to_id: HashMap<String, String> = HashMap::new();
+        let mut refs = db::models::BatchModelRefs::load(&p.project_id)
+            .await
+            .map_err(mcp_err)?;
         let mut created: Vec<serde_json::Value> = Vec::new();
         let mut errors: Vec<serde_json::Value> = Vec::new();
 
         let total = models.len();
 
-        for input in &models {
-            // Resolve parent by name or pass through as raw ID
-            let parent_id = input
-                .parent_model_id
-                .as_ref()
-                .map(|pid| name_to_id.get(pid).cloned().unwrap_or_else(|| pid.clone()));
-
-            // Validate parent belongs to same project (if not a batch name reference)
-            if let Some(ref pid) = parent_id {
-                match db::models::get_model(pid).await {
-                    Ok(Some(m)) if m.project_id != p.project_id => {
-                        errors.push(serde_json::json!({
-                            "name": input.name,
-                            "error": format!("parent_model_id '{}' does not belong to project '{}'", pid, p.project_id),
-                        }));
-                        continue;
-                    }
-                    Ok(None) => {
-                        errors.push(serde_json::json!({
-                            "name": input.name,
-                            "error": format!("parent_model_id '{}' not found", pid),
-                        }));
-                        continue;
-                    }
-                    Err(e) => {
-                        errors.push(serde_json::json!({
-                            "name": input.name,
-                            "error": e.to_string(),
-                        }));
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-
-            // Resolve mixin IDs by name
-            let mixin_ids_str = if let Some(ref mixin_json) = input.mixin_model_ids {
-                let raw_ids: Vec<String> = match serde_json::from_str(mixin_json) {
-                    Ok(ids) => ids,
-                    Err(e) => {
-                        errors.push(serde_json::json!({
-                            "name": input.name,
-                            "error": format!("Invalid mixin_model_ids JSON: {}", e),
-                        }));
-                        continue;
-                    }
-                };
-                let resolved: Vec<String> = raw_ids
-                    .into_iter()
-                    .map(|mid| name_to_id.get(&mid).cloned().unwrap_or(mid))
-                    .collect();
-                // Validate each mixin belongs to same project
-                let mut mixin_valid = true;
-                for mid in &resolved {
-                    match db::models::get_model(mid).await {
-                        Ok(Some(m)) if m.project_id != p.project_id => {
-                            errors.push(serde_json::json!({
-                                "name": input.name,
-                                "error": format!("mixin_model_id '{}' does not belong to project '{}'", mid, p.project_id),
-                            }));
-                            mixin_valid = false;
-                            break;
-                        }
-                        Ok(None) => {
-                            errors.push(serde_json::json!({
-                                "name": input.name,
-                                "error": format!("mixin_model_id '{}' not found", mid),
-                            }));
-                            mixin_valid = false;
-                            break;
-                        }
-                        Err(e) => {
-                            errors.push(serde_json::json!({
-                                "name": input.name,
-                                "error": e.to_string(),
-                            }));
-                            mixin_valid = false;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                if !mixin_valid {
-                    continue;
-                }
-                Some(serde_json::to_string(&resolved).unwrap_or_else(|_| "[]".to_string()))
-            } else {
-                None
-            };
-
-            if let Some(ref fields_json) = input.fields {
-                if let Err(e) = db::models::validate_model_refs(&p.project_id, fields_json).await {
-                    errors.push(serde_json::json!({
-                        "name": input.name,
-                        "error": e.to_string(),
-                    }));
-                    continue;
-                }
+        for mut input in models {
+            if let Err(error) = input.resolve(&refs) {
+                errors.push(serde_json::json!({
+                    "name": input.name,
+                    "error": error.to_string(),
+                }));
+                continue;
             }
 
             let id = uuid::Uuid::new_v4().to_string();
@@ -2892,9 +2954,9 @@ impl PiuMcp {
                 &input.name,
                 input.description.as_deref(),
                 input.fields.as_deref(),
-                parent_id.as_deref(),
-                mixin_ids_str.as_deref(),
-                None,
+                input.parent_model_id.as_deref(),
+                input.mixin_model_ids.as_deref(),
+                input.scan_key.as_deref(),
                 None,
             )
             .await
@@ -2902,7 +2964,11 @@ impl PiuMcp {
                 Ok(model) => {
                     let fields: Vec<serde_json::Value> =
                         serde_json::from_str(&model.fields).unwrap_or_default();
-                    name_to_id.insert(input.name.clone(), model.id.clone());
+                    refs.insert(
+                        model.id.clone(),
+                        model.scan_key.as_deref(),
+                        Some(&model.name),
+                    );
                     created.push(serde_json::json!({
                         "id": model.id,
                         "name": model.name,
@@ -2930,7 +2996,7 @@ impl PiuMcp {
     }
 
     #[tool(
-        description = "Bulk link models to requests. Each link sets requestModelId or responseModelId on the request's config. Applies each link atomically."
+        description = "Bulk link models to requests. Each link sets requestModelId or responseModelId on the request's config. Skips existing links unless overwrite is true. Unchanged links are always skipped."
     )]
     async fn batch_link_models(
         &self,
@@ -2947,6 +3013,7 @@ impl PiuMcp {
             .map_err(|e| mcp_err(format!("Invalid links JSON array: {}", e)))?;
 
         let mut linked = 0usize;
+        let mut skipped = 0usize;
         let mut errors: Vec<serde_json::Value> = Vec::new();
 
         for link in &links {
@@ -2980,6 +3047,22 @@ impl PiuMcp {
                 }
             };
 
+            let config_str =
+                match batch_link_config(&req.config, config_key, &link.model_id, p.overwrite) {
+                    Ok(Some(config)) => config,
+                    Ok(None) => {
+                        skipped += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        errors.push(serde_json::json!({
+                            "request_id": link.request_id,
+                            "error": e.to_string(),
+                        }));
+                        continue;
+                    }
+                };
+
             // Validate model exists and belongs to same project
             let model = match db::models::get_model(&link.model_id).await {
                 Ok(Some(m)) => m,
@@ -3011,21 +3094,6 @@ impl PiuMcp {
                 }
             }
 
-            let mut config: serde_json::Value =
-                serde_json::from_str(&req.config).unwrap_or_else(|_| serde_json::json!({}));
-            config[config_key] = serde_json::Value::String(link.model_id.clone());
-
-            let config_str = match serde_json::to_string(&config) {
-                Ok(s) => s,
-                Err(e) => {
-                    errors.push(serde_json::json!({
-                        "request_id": link.request_id,
-                        "error": e.to_string(),
-                    }));
-                    continue;
-                }
-            };
-
             match db::update_request(
                 &link.request_id,
                 None,
@@ -3034,6 +3102,7 @@ impl PiuMcp {
                 None,
                 false,
                 None,
+                Some(req.version),
             )
             .await
             {
@@ -3053,6 +3122,8 @@ impl PiuMcp {
 
         text_result(&serde_json::json!({
             "linked": linked,
+            "updated": linked,
+            "skipped": skipped,
             "errors": errors,
             "total": links.len(),
         }))
@@ -3256,8 +3327,7 @@ impl PiuMcp {
 
         // Get description
         let description: String = {
-            let conn = db::get_connection().map_err(mcp_err)?;
-            let conn_guard = conn.lock().await;
+            let conn_guard = db::get_connection().await.map_err(mcp_err)?;
             let mut rows = conn_guard
                 .query(
                     "SELECT description_text FROM entity_descriptions WHERE entity_type = ?1 AND entity_id = ?2",
@@ -3430,8 +3500,7 @@ impl PiuMcp {
 
         // Get description from entity_descriptions
         let description: String = {
-            let conn = db::get_connection().map_err(mcp_err)?;
-            let conn_guard = conn.lock().await;
+            let conn_guard = db::get_connection().await.map_err(mcp_err)?;
             let mut rows = conn_guard
                 .query(
                     "SELECT description_text FROM entity_descriptions WHERE entity_type = 'project' AND entity_id = ?1",
@@ -3486,7 +3555,7 @@ impl PiuMcp {
     // ---- Sync Status ----
 
     #[tool(
-        description = "Get the sync status of a project imported from a git repository. Returns the project's source repository URL, project-level commit SHA, backend framework type, and per-entity commit tracking. Entities whose source_commit_id differs from the project's are flagged as potentially stale. Use after re-syncing to verify all entities are up to date."
+        description = "Get the sync status of a project imported from a git repository. Returns the project's source repository URL, project-level commit SHA, backend framework type, and per-entity commit tracking. Only commits verified behind the checkpoint via optional caller-supplied ancestry are stale. Unequal stamps without ancestry are different. Check summary.is_synced for exact alignment."
     )]
     async fn get_sync_status(
         &self,
@@ -3499,73 +3568,65 @@ impl PiuMcp {
             .ok_or_else(|| mcp_err(format!("Project {} not found", p.project_id)))?;
 
         let project_commit = project.source_commit_id.as_deref();
-
+        let has_sync_metadata = project
+            .source_repo_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && project_commit.is_some_and(|s| !s.trim().is_empty());
         let collections = db::list_collections(Some(&p.project_id))
             .await
             .map_err(mcp_err)?;
 
         let mut collection_status = Vec::new();
         let mut request_status = Vec::new();
-        let mut stale_collections = 0usize;
-        let mut stale_requests = 0usize;
-
-        for c in &collections {
-            let is_stale = match (project_commit, c.source_commit_id.as_deref()) {
-                (Some(pc), Some(cc)) => pc != cc,
-                (Some(_), None) => true,
-                _ => false,
-            };
-            if is_stale {
-                stale_collections += 1;
-            }
-            collection_status.push(serde_json::json!({
-                "id": c.id,
-                "name": c.name,
-                "source_commit_id": c.source_commit_id,
-                "is_stale": is_stale,
-            }));
-
-            let reqs = db::list_requests(&c.id).await.map_err(mcp_err)?;
-            for req in &reqs {
-                let req_stale = match (project_commit, req.source_commit_id.as_deref()) {
-                    (Some(pc), Some(rc)) => pc != rc,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if req_stale {
-                    stale_requests += 1;
-                }
-                request_status.push(serde_json::json!({
-                    "id": req.id,
-                    "name": req.name,
-                    "collection_id": req.collection_id,
-                    "source_commit_id": req.source_commit_id,
-                    "is_stale": req_stale,
-                }));
-            }
-        }
-
-        // Also check root requests (no collection)
-        let root_reqs = db::list_root_requests(&p.project_id)
-            .await
-            .map_err(mcp_err)?;
-        for req in &root_reqs {
-            let req_stale = match (project_commit, req.source_commit_id.as_deref()) {
-                (Some(pc), Some(rc)) => pc != rc,
-                (Some(_), None) => true,
-                _ => false,
-            };
-            if req_stale {
-                stale_requests += 1;
-            }
+        let mut collection_counts = HashMap::<_, usize>::new();
+        let mut request_counts = HashMap::<_, usize>::new();
+        let mut record_request = |req: db::ApiRequest| {
+            let status = sync_status(
+                project_commit,
+                req.source_commit_id.as_deref(),
+                p.ancestry.as_ref(),
+            );
+            *request_counts.entry(status).or_default() += 1;
             request_status.push(serde_json::json!({
                 "id": req.id,
                 "name": req.name,
                 "collection_id": req.collection_id,
                 "source_commit_id": req.source_commit_id,
-                "is_stale": req_stale,
+                "sync_status": status,
+                "is_stale": status == "behind",
             }));
+        };
+
+        for c in &collections {
+            let status = sync_status(
+                project_commit,
+                c.source_commit_id.as_deref(),
+                p.ancestry.as_ref(),
+            );
+            *collection_counts.entry(status).or_default() += 1;
+            collection_status.push(serde_json::json!({
+                "id": c.id,
+                "name": c.name,
+                "source_commit_id": c.source_commit_id,
+                "sync_status": status,
+                "is_stale": status == "behind",
+            }));
+            for req in db::list_requests(&c.id).await.map_err(mcp_err)? {
+                record_request(req);
+            }
         }
+
+        for req in db::list_root_requests(&p.project_id)
+            .await
+            .map_err(mcp_err)?
+        {
+            record_request(req);
+        }
+
+        let is_synced = has_sync_metadata
+            && collection_counts.keys().all(|s| *s == "current")
+            && request_counts.keys().all(|s| *s == "current");
 
         text_result(&serde_json::json!({
             "project": {
@@ -3577,11 +3638,13 @@ impl PiuMcp {
             },
             "summary": {
                 "total_collections": collection_status.len(),
-                "stale_collections": stale_collections,
+                "stale_collections": collection_counts.get("behind").copied().unwrap_or_default(),
+                "collection_status_counts": collection_counts,
                 "total_requests": request_status.len(),
-                "stale_requests": stale_requests,
-                "has_sync_metadata": project.source_repo_url.is_some() && project.source_commit_id.is_some(),
-                "is_synced": project.source_repo_url.is_some() && project.source_commit_id.is_some() && stale_collections == 0 && stale_requests == 0,
+                "stale_requests": request_counts.get("behind").copied().unwrap_or_default(),
+                "request_status_counts": request_counts,
+                "has_sync_metadata": has_sync_metadata,
+                "is_synced": is_synced,
             },
             "collections": collection_status,
             "requests": request_status,
@@ -3709,11 +3772,118 @@ impl ServerHandler for PiuMcp {
                  1. **Import from repo**: create_project (with source_repo_url) → create_environment → create_collection(s) → create_request(s)\n\
                  2. **Set up environments**: create_environment → set_env_variables → set_active_environment\n\
                  3. **Test endpoints**: execute_request (resolves URL, interpolates vars, sends HTTP)\n\
-                 4. **Track sync state**: get_sync_status (compare entity commit SHAs against project HEAD)\n\
+                 4. **Track sync state**: get_sync_status (compare entity commit SHAs against the recorded project checkpoint)\n\
                  \n\
                  Request config JSON structure: {\"method\":\"GET\",\"url\":\"/path\",\"headers\":[{\"key\":\"k\",\"value\":\"v\",\"enabled\":true}],\"params\":[...],\"body\":{\"type\":\"json\",\"content\":\"\"},\"auth\":{\"type\":\"none\"},\"description\":\"...\",\"requestModelId\":\"...\",\"responseModelId\":\"...\"}"
                     .into(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod sync_status_tests {
+    use super::*;
+
+    #[test]
+    fn direction_requires_evidence_for_the_same_checkpoint() {
+        let params: SyncStatusParam = serde_json::from_value(serde_json::json!({
+            "project_id": "project",
+            "ancestry": {"checkpoint": "mid", "relations": {"aaa": "ahead", "zzz": "behind"}}
+        }))
+        .unwrap();
+        let ancestry = params.ancestry.as_ref();
+        assert_eq!(sync_status(Some("mid"), Some("aaa"), ancestry), "ahead");
+        assert_eq!(sync_status(Some("mid"), Some("zzz"), ancestry), "behind");
+        assert_eq!(sync_status(Some("mid"), Some("mid"), ancestry), "current");
+        assert_eq!(sync_status(Some("mid"), Some("new"), ancestry), "different");
+        assert_eq!(
+            sync_status(Some("next"), Some("zzz"), ancestry),
+            "different"
+        );
+        let legacy: SyncStatusParam =
+            serde_json::from_value(serde_json::json!({"project_id": "project"})).unwrap();
+        assert_eq!(
+            sync_status(Some("mid"), Some("zzz"), legacy.ancestry.as_ref()),
+            "different"
+        );
+        assert_eq!(sync_status(Some("mid"), None, ancestry), "missing");
+        assert_eq!(sync_status(Some("mid"), Some(" "), ancestry), "missing");
+        assert_eq!(sync_status(None, Some("zzz"), ancestry), "untracked");
+        assert_eq!(sync_status(Some(""), None, ancestry), "untracked");
+    }
+}
+#[cfg(test)]
+mod auth_preview_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preview_masks_only_complete_supported_auth_headers() {
+        for (auth, name) in [
+            (json!({"type":"bearer","token":"fixture"}), "Authorization"),
+            (
+                json!({"type":"basic","username":"fixture","password":"fixture"}),
+                "Authorization",
+            ),
+            (
+                json!({"type":"api_key","header_name":"X-Access","header_value":"fixture"}),
+                "X-Access",
+            ),
+            (json!({"type":"basic","username":"fixture"}), ""),
+            (
+                json!({"type":"custom","header_name":"X-Access","header_value":"fixture"}),
+                "",
+            ),
+            (json!({"type":"none"}), ""),
+        ] {
+            let config =
+                serde_json::from_value(json!({"method":"GET","url":"/","auth":auth})).unwrap();
+            let headers = effective_headers(config, vec![], &[], "");
+            if name.is_empty() {
+                assert!(headers.is_empty());
+            } else {
+                assert_eq!(
+                    headers,
+                    [json!({"key":name,"value":"***","source":"auth","enabled":true})]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preview_respects_path_scoped_auth_and_collection_overrides() {
+        let config: http::types::RequestConfig = serde_json::from_value(json!({
+            "method":"GET", "url":"/admin",
+            "headers":[{"key":"accept","value":"text/plain"}],
+            "auth":{"type":"api_key","header_name":"X-Access"}
+        }))
+        .unwrap();
+        let shared = serde_json::from_value(json!([
+            {"key":"Accept","value":"application/json"},
+            {"key":"AUTHORIZATION","value":"fixture"}
+        ]))
+        .unwrap();
+        let variable = db::EnvVariable {
+            id: "id".into(),
+            environment_id: "env".into(),
+            key: "access".into(),
+            value: "fixture".into(),
+            enabled: true,
+            match_paths: r#"["admin"]"#.into(),
+            target_location: "auth-apikey-value".into(),
+            expires_at: None,
+            priority: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let vars = [variable];
+        let headers = effective_headers(config.clone(), shared, &vars, "admin");
+        assert_eq!(headers.len(), 3);
+        assert_eq!(headers[0]["value"], "***");
+        assert_eq!(headers[1]["value"], "text/plain");
+        assert_eq!(headers[2]["key"], "X-Access");
+        assert_eq!(headers[2]["value"], "***");
+        assert_eq!(effective_headers(config, vec![], &vars, "public").len(), 1);
     }
 }

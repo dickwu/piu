@@ -16,6 +16,7 @@ pub struct CreateRequestInput {
 #[derive(Debug, Deserialize)]
 pub struct UpdateRequestInput {
     pub id: String,
+    pub expected_version: Option<i64>,
     pub name: Option<String>,
     pub config: Option<String>,
     pub collection_id: Option<String>,
@@ -81,6 +82,7 @@ pub async fn update_request(input: UpdateRequestInput) -> Result<db::ApiRequest,
         input.sort_order,
         input.move_to_root,
         source_commit_id_ref,
+        input.expected_version,
     )
     .await
     .map_err(|e| e.to_string())

@@ -35,10 +35,66 @@ pub use requests::ApiRequest;
 
 // ============ Connection and Initialization ============
 
-pub fn get_connection() -> DbResult<&'static Mutex<Connection>> {
-    DB_CONNECTION
-        .get()
-        .ok_or_else(|| "Database not initialized".into())
+pub async fn get_connection() -> DbResult<tokio::sync::MutexGuard<'static, Connection>> {
+    let db = DB_CONNECTION.get().ok_or("Database not initialized")?;
+    checked_connection(db).await
+}
+
+async fn checked_connection(
+    db: &Mutex<Connection>,
+) -> DbResult<tokio::sync::MutexGuard<'_, Connection>> {
+    let conn = db.lock().await;
+    if !conn.is_autocommit()? {
+        // Turso 0.5 defers a dropped Transaction's rollback until the next
+        // execute/query. Drain it under the lock, even for prepare-only callers.
+        conn.execute_batch("").await?;
+        if !conn.is_autocommit()? {
+            // An interrupted BEGIN can precede construction of the RAII guard.
+            // No legitimate transaction can span two acquisitions of this lock.
+            conn.execute("ROLLBACK", ()).await?;
+            return Err(
+                "Unexpected open database transaction rolled back. Retry the operation.".into(),
+            );
+        }
+    }
+    Ok(conn)
+}
+
+// Turso queues a rollback on drop even if the engine already rolled back.
+// In that case the redundant ROLLBACK fails on every subsequent statement.
+pub(crate) struct WriteTransaction<'a>(turso::transaction::Transaction<'a>);
+
+impl std::ops::Deref for WriteTransaction<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0
+    }
+}
+
+impl Drop for WriteTransaction<'_> {
+    fn drop(&mut self) {
+        if self.0.is_autocommit().unwrap_or(false) {
+            self.0
+                .set_drop_behavior(turso::transaction::DropBehavior::Ignore);
+        }
+    }
+}
+
+impl WriteTransaction<'_> {
+    pub async fn commit(self) -> DbResult<()> {
+        // Keep the guard alive until COMMIT finishes, including on cancellation.
+        self.0.execute("COMMIT", ()).await?;
+        Ok(())
+    }
+}
+
+pub(crate) async fn begin_immediate(conn: &Connection) -> DbResult<WriteTransaction<'_>> {
+    use turso::transaction::{Transaction, TransactionBehavior};
+    // Acquire the write transaction before any reads. Dropping a partially
+    // consumed cursor in a deferred transaction can end it in Turso 0.5.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).await?;
+    Ok(WriteTransaction(tx))
 }
 
 pub async fn init_db(db_path: &Path) -> DbResult<()> {
@@ -214,18 +270,16 @@ async fn migrate_variable_target_locations(conn: &Connection) -> DbResult<()> {
 }
 
 /// Scan all request config JSON strings to determine where a `{{key}}` pattern
-/// is used. Returns one of: `header`, `auth-bearer`, `auth-basic-username`,
-/// `auth-basic-password`, `auth-custom`, `url-param`, `body`, `url-path`.
+/// is used. Return only target names understood by the HTTP resolver.
 ///
 /// If the pattern appears in multiple distinct locations, returns `url-path`
 /// as the safe default (the simplest migration strategy).
 fn classify_variable_location(pattern: &str, configs: &[String]) -> String {
     let mut found_in_header = false;
-    let mut found_in_auth = false;
+    let mut auth_target = None;
     let mut found_in_param = false;
     let mut found_in_body = false;
     let mut found_in_url = false;
-    let mut auth_type = String::new();
 
     for config_json in configs {
         // Parse just enough structure to classify. If parsing fails, skip.
@@ -272,26 +326,19 @@ fn classify_variable_location(pattern: &str, configs: &[String]) -> String {
         // Check auth fields
         if let Some(auth) = parsed.get("auth") {
             let at = auth.get("type").and_then(|v| v.as_str()).unwrap_or("none");
-            let token = auth.get("token").and_then(|v| v.as_str()).unwrap_or("");
-            let username = auth.get("username").and_then(|v| v.as_str()).unwrap_or("");
-            let password = auth.get("password").and_then(|v| v.as_str()).unwrap_or("");
-            let header_name = auth
-                .get("header_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let header_value = auth
-                .get("header_value")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-
-            if token.contains(pattern)
-                || username.contains(pattern)
-                || password.contains(pattern)
-                || header_name.contains(pattern)
-                || header_value.contains(pattern)
-            {
-                found_in_auth = true;
-                auth_type = at.to_string();
+            for (kind, field, target) in [
+                ("bearer", "token", "auth-bearer"),
+                ("basic", "username", "auth-basic-user"),
+                ("basic", "password", "auth-basic-pass"),
+                ("api_key", "header_name", "auth-apikey-name"),
+                ("api_key", "header_value", "auth-apikey-value"),
+            ] {
+                if at == kind && auth[field].as_str().is_some_and(|s| s.contains(pattern)) {
+                    if auth_target.is_some_and(|previous| previous != target) {
+                        return "url-path".to_string();
+                    }
+                    auth_target = Some(target);
+                }
             }
         }
     }
@@ -299,7 +346,7 @@ fn classify_variable_location(pattern: &str, configs: &[String]) -> String {
     // Count distinct location categories
     let location_count = [
         found_in_header,
-        found_in_auth,
+        auth_target.is_some(),
         found_in_param,
         found_in_body,
         found_in_url,
@@ -313,13 +360,8 @@ fn classify_variable_location(pattern: &str, configs: &[String]) -> String {
         return "url-path".to_string();
     }
 
-    if found_in_auth {
-        return match auth_type.as_str() {
-            "bearer" => "auth-bearer".to_string(),
-            "basic" => "auth-basic-username".to_string(),
-            "custom" => "auth-custom".to_string(),
-            _ => "auth-bearer".to_string(),
-        };
+    if let Some(target) = auth_target {
+        return target.to_string();
     }
     if found_in_header {
         return "header".to_string();
@@ -333,6 +375,23 @@ fn classify_variable_location(pattern: &str, configs: &[String]) -> String {
 
     // Not found anywhere or only in URL — keep url-path
     "url-path".to_string()
+}
+
+#[test]
+fn classifies_auth_fields_by_resolver_target() {
+    let configs = [
+        r#"{"auth":{"type":"api_key","header_name":"{{name}}","header_value":"{{value}}"}}"#
+            .to_string(),
+        r#"{"auth":{"type":"basic","username":"{{user}}","password":"{{pass}}"}}"#.to_string(),
+    ];
+    for (pattern, target) in [
+        ("{{name}}", "auth-apikey-name"),
+        ("{{value}}", "auth-apikey-value"),
+        ("{{user}}", "auth-basic-user"),
+        ("{{pass}}", "auth-basic-pass"),
+    ] {
+        assert_eq!(classify_variable_location(pattern, &configs), target);
+    }
 }
 
 async fn migrate_orphans_to_default_project(conn: &Connection) -> DbResult<()> {
@@ -446,9 +505,9 @@ async fn migrate_requests_schema(conn: &Connection) -> DbResult<()> {
     }
 
     // Full table rebuild in a transaction
-    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let tx = begin_immediate(conn).await?;
 
-    let result = async {
+    {
         conn.execute(
             "CREATE TABLE api_requests_new (
                 id TEXT PRIMARY KEY,
@@ -478,7 +537,8 @@ async fn migrate_requests_schema(conn: &Connection) -> DbResult<()> {
         .await?;
 
         conn.execute("DROP TABLE api_requests", ()).await?;
-        conn.execute("ALTER TABLE api_requests_new RENAME TO api_requests", ()).await?;
+        conn.execute("ALTER TABLE api_requests_new RENAME TO api_requests", ())
+            .await?;
         conn.execute(
             "CREATE INDEX idx_requests_collection ON api_requests(collection_id)",
             (),
@@ -499,21 +559,9 @@ async fn migrate_requests_schema(conn: &Connection) -> DbResult<()> {
             return Err("Migration produced foreign key violations in api_requests".into());
         }
         drop(fk_rows);
-
-        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     }
-    .await;
-
-    match result {
-        Ok(()) => {
-            conn.execute("COMMIT", ()).await?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute("ROLLBACK", ()).await;
-            Err(e)
-        }
-    }
+    tx.commit().await?;
+    Ok(())
 }
 
 // Re-export project functions
@@ -575,3 +623,68 @@ pub use hooks::{
     create_hook, delete_hook, find_hook_for_variable, get_hook_by_id, list_hook_targets,
     list_hooks, update_hook, update_hook_last_executed,
 };
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn cancelled_or_panicked_writer_cannot_capture_later_writes() -> DbResult<()> {
+        let database = Builder::new_local(":memory:").build().await?;
+        let db = Arc::new(Mutex::new(database.connect()?));
+        checked_connection(&db)
+            .await?
+            .execute("CREATE TABLE items (id INTEGER PRIMARY KEY)", ())
+            .await?;
+
+        for panic in [false, true] {
+            let writer = db.clone();
+            let (ready, started) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let conn = checked_connection(&writer).await.unwrap();
+                let tx = begin_immediate(&conn).await.unwrap();
+                tx.execute("INSERT INTO items VALUES (1)", ())
+                    .await
+                    .unwrap();
+                ready.send(()).unwrap();
+                if panic {
+                    panic!("simulated rebuild panic");
+                }
+                std::future::pending::<()>().await;
+            });
+            started.await?;
+            if !panic {
+                task.abort();
+            }
+            let error = task.await.unwrap_err();
+            assert_eq!(error.is_panic(), panic);
+            let conn = checked_connection(&db).await?;
+            assert!(conn.is_autocommit()?);
+            let mut rows = conn.query("SELECT id FROM items", ()).await?;
+            assert!(rows.next().await?.is_none());
+        }
+
+        // Simulate a statement that ended its own transaction before erroring.
+        {
+            let conn = checked_connection(&db).await?;
+            let tx = begin_immediate(&conn).await?;
+            tx.execute("ROLLBACK", ()).await?;
+            assert!(tx.commit().await.is_err());
+        }
+        checked_connection(&db)
+            .await?
+            .execute("DELETE FROM items", ())
+            .await?;
+
+        // Simulate interrupted BEGIN before Turso returns its transaction guard.
+        db.lock().await.execute("BEGIN IMMEDIATE", ()).await?;
+        assert!(checked_connection(&db).await.is_err());
+        let conn = checked_connection(&db).await?;
+        let tx = begin_immediate(&conn).await?;
+        tx.execute("INSERT INTO items VALUES (1)", ()).await?;
+        tx.commit().await?;
+        assert!(conn.is_autocommit()?);
+        Ok(())
+    }
+}

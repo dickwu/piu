@@ -1,27 +1,16 @@
 import { expect, test } from 'bun:test';
 
-async function run(args: string[], input: unknown, respond: (name: string, params: any) => unknown) {
-  const server = Bun.serve({
-    port: 0,
-    hostname: '127.0.0.1',
-    async fetch(request) {
-      const { method, params, id } = await request.json() as any;
-      if (!id) return new Response(null, { status: 202 });
-      const value = method === 'initialize' ? {} : respond(params.name, params.arguments);
-      const result = { isError: value === null, content: [{ type: 'text', text: JSON.stringify(value) }] };
-      const data = JSON.stringify({ jsonrpc: '2.0', id, result });
-      return new Response(id % 2 ? data : `data: ${data}\n\n`, { headers: { 'Mcp-Session-Id': 'fixture' } });
+async function run(args: string[], input: unknown, respond: (name: string, params: any) => unknown, stateful = true) {
+  const calls: Array<{ method: string; session: string | null }> = [];
+  const proc = Bun.spawn(['bun', '--preload', './scripts/fixtures/mcp-fetch.ts', 'skills/piu-backend-sync/scripts/piu.ts', ...args], {
+    env: { ...Bun.env, TEST_MCP_SESSION: stateful ? 'yes' : '' },
+    stdin: new Blob([typeof input === 'string' ? input : JSON.stringify(input)]), stdout: 'pipe', stderr: 'pipe',
+    ipc({ method, params, session }, child) {
+      calls.push({ method, session });
+      child.send(method === 'tools/call' ? respond(params.name, params.arguments) : {});
     },
   });
-  try {
-    const proc = Bun.spawn(['bun', 'skills/piu-backend-sync/scripts/piu.ts', ...args], {
-      env: { ...Bun.env, PIU_MCP_URL: server.url.href },
-      stdin: new Blob([JSON.stringify(input)]), stdout: 'pipe', stderr: 'pipe',
-    });
-    return { code: await proc.exited, output: await new Response(proc.stdout).text() };
-  } finally {
-    server.stop(true);
-  }
+  return { code: await proc.exited, calls, output: await new Response(proc.stdout).text(), error: await new Response(proc.stderr).text() };
 }
 
 test('verify reads flattened MCP requests, runs nested GETs once in order and reports failures', async () => {
@@ -69,4 +58,48 @@ test('Hyperf accepts colored tables and normalizes combined methods and middlewa
   expect(JSON.parse(result.stdout.toString())).toEqual(['GET', 'POST'].map(method => ({
     server: 'http', method, uri: '/users', action: 'A::run', middleware: ['Auth'],
   })));
+});
+
+test('structured stdin arguments work for update, create and generic tool calls', async () => {
+  const payload = { request_id: 'r', config: { method: 'GET', url: '/route' }, expected_version: 2 };
+  for (const args of [['update-request', '--stdin'], ['create-request', '-'], ['tool', 'update_request', '--stdin']]) {
+    const result = await run(args, payload, (name, params) => ({ name, params }));
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.output)).toEqual({
+      name: args[0] === 'create-request' ? 'create_request' : 'update_request',
+      params: args[0] === 'tool' ? payload : { ...payload, config: JSON.stringify(payload.config) },
+    });
+  }
+});
+
+test('malformed stdin fails locally without echoing payload', async () => {
+  const result = await run(['update-request', '--stdin'], 'invalid-fixture', () => null);
+  expect(result.code).toBe(1);
+  expect(result.calls).toHaveLength(0);
+  expect(result.error).toContain('Expected valid JSON');
+  expect(result.error).not.toContain('invalid-fixture');
+});
+
+test('initializes once per batch even when no session header is issued', async () => {
+  for (const stateful of [true, false]) {
+    const input = [{ name: 'A' }, { name: 'B' }];
+    const result = await run(['batch-collections'], input, (_, args) => ({ id: args.name }), stateful);
+    expect(result.code).toBe(0);
+    expect(result.calls.map(call => call.method)).toEqual(['initialize', 'notifications/initialized', 'tools/call', 'tools/call']);
+    expect(result.calls.slice(1).every(call => call.session === (stateful ? 'fixture' : null))).toBe(true);
+  }
+});
+
+test('batch links forward explicit overwrite only and models preserve scan keys', async () => {
+  const echo = (name: string, args: unknown) => ({ name, args, errors: [] });
+  const links = [{ request_id: 'r', model_type: 'response', model_id: 'm' }];
+  for (const overwrite of [false, true]) {
+    const result = await run(overwrite ? ['batch-links', '--overwrite'] : ['batch-links'], links, echo);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.output).args).toEqual({ overwrite, links: JSON.stringify(links) });
+  }
+  const fields = [{ name: 'user', field_type: 'object', required: true, ref_model_key: 'User' }];
+  const result = await run(['batch-models'], { project_id: 'p', models: [{ name: 'Data', scan_key: 'Data', fields }] }, echo);
+  expect(result.code).toBe(0);
+  expect(JSON.parse(JSON.parse(result.output).args.models)).toEqual([{ name: 'Data', scan_key: 'Data', fields: JSON.stringify(fields) }]);
 });

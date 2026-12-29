@@ -24,7 +24,7 @@ bun scripts/piu.ts <command> [args...]     # MCP client (58 MCP tools)
 bun scripts/detect.ts /path/to/repo        # Framework detection → JSON
 ```
 
-Run from this skill directory with Bun and Piu's MCP server enabled. Set `PIU_MCP_URL` if the server differs from `http://127.0.0.1:3333/mcp`. See [piu-mcp](../piu-mcp/SKILL.md) for the tool reference. In the Piu repository, `skills/piu-mcp` is a tracked symlink to `.agents/skills/piu-mcp`. Use `bun scripts/piu.ts --help` for the bundled CLI.
+Run from this skill directory with Bun and Piu's MCP server enabled. Set `PIU_MCP_URL` if the server differs from `http://127.0.0.1:3333/mcp`. See [piu-mcp](../piu-mcp/SKILL.md) for the tool reference. In the Piu repository, `skills/piu-mcp` is a tracked symlink to `.agents/skills/piu-mcp`. Use `bun scripts/piu.ts --help` for the bundled CLI. Replace JSON arguments with `--stdin` or `-` to keep private values out of process lists. Batch commands read stdin and share one MCP session per invocation. For config replacements, include the last read request version as `expected_version` in `update-request` or each `batch-update-bodies` item. Reload and merge on conflict.
 
 ## Step 0: Re-Sync Detection
 
@@ -129,7 +129,7 @@ On an existing environment, read `get-vars` first. `set-vars` removes omitted ke
 ### 3d. Environment Setup
 
 ```bash
-bun scripts/piu.ts set-vars '{"environment_id":"ENV_ID","variables":[{"key":"token","value":"your-auth-token","enabled":true}]}'
+bun scripts/piu.ts set-vars --stdin < protected-variables.json
 bun scripts/piu.ts activate-env '{"environment_id":"ENV_ID","project_id":"PROJECT_ID"}'
 ```
 
@@ -139,7 +139,7 @@ After creating requests, extract data models from controller schemas.
 
 ### Shared base models
 
-Create reusable models first. Both `batch-models` and `batch-links` can partially succeed. Check the `errors` array and nonzero exit status before continuing.
+Create reusable models first. Field descriptions default to an empty string. Use `ref_model_key` to reference an existing unique project scan key. `batch-links` skips occupied slots by default. Use `--overwrite` only for reviewed replacements. Both `batch-models` and `batch-links` can partially succeed. Check the `errors` array and nonzero exit status before continuing.
 
 ```bash
 cat <<'EOF' | bun scripts/piu.ts batch-models
@@ -268,7 +268,7 @@ Print summary:
 ## Notes
 
 - Always use `search` before creating to avoid duplicates on re-sync
-- Set `source_commit_id` on verified collections and requests, then advance the project commit after successful reconciliation. `get_sync_status` compares these commits, including root requests. Missing or different entity commits count as stale when the project has a commit.
+- Set `source_commit_id` on verified collections and requests, then advance the project commit after successful reconciliation. `get_sync_status` compares these commits, including root requests. Check `summary.is_synced` for exact alignment. Only a verified ancestor counts as stale. Missing and different commits without verified ancestry are reported separately.
 - One collection per router/controller/blueprint, not one flat list
 - For monorepo structures, ask which service to import
 - Prefer reading route definitions over OpenAPI/Swagger specs (those can be outdated)

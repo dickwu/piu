@@ -143,12 +143,14 @@ Each request's configuration (method, URL, headers, params, body, auth) is store
 {
   "method": "POST",
   "url": "/users/{{userId}}",
-  "headers": [{ "key": "Authorization", "value": "Bearer {{token}}", "enabled": true }],
+  "headers": [],
   "params": [],
   "body": { "type": "json", "content": "{\"name\": \"test\"}" },
   "auth": { "type": "bearer", "token": "{{token}}" }
 }
 ```
+
+Use `none`, `bearer`, `basic` or `api_key` for `auth.type`. To send a raw header, set `auth` to `{"type":"api_key","header_name":"X-API-Key","header_value":"{{key}}"}` and configure a path-scoped variable targeting `auth-apikey-value`. The executor ignores `custom`. Avoid duplicating an auth header in `headers`. MCP `get_request` masks auth values in `resolved.effective_headers`, but the editable config may contain credentials. Keep the response out of logs.
 
 The `url` field stores **only the path**. At execution time the Rust orchestrator builds the full URL as:
 
@@ -160,7 +162,7 @@ full URL = environment.host + collection.path_prefix + request.url
 
 ### Environment variables
 
-Create environments (Dev, Staging, Prod) and define `key=value` pairs. Variables are resolved at request-time using `{{variable}}` syntax in any field.
+Create environments (Dev, Staging, Prod) and define `key=value` pairs. URL path variables replace `{{variable}}` placeholders. Other targets inject values directly into the selected field at request time.
 
 Each variable also carries:
 - **`match_paths`** — a JSON array of glob patterns (e.g. `["api/auth/*"]`). The variable is only injected when the request path matches.

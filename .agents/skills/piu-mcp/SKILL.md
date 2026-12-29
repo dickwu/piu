@@ -26,7 +26,7 @@ This skill bundles `scripts/piu.ts` (relative to this SKILL.md). Run it with Bun
 bun scripts/piu.ts <command> [args...]
 ```
 
-Run from this skill directory. Set `PIU_MCP_URL` to override the endpoint. The CLI handles JSON and SSE responses, reports HTTP, RPC and MCP tool errors on stderr and exits nonzero on failure. Structured arguments use JSON. Batch commands read stdin. Most results are JSON, while summaries, verification and diagrams can be plain text. Treat responses and environment values as sensitive.
+Run from this skill directory. Set `PIU_MCP_URL` to override the endpoint. The CLI handles JSON and SSE responses, reports HTTP, RPC and MCP tool errors on stderr and exits nonzero on failure. For any JSON argument, use `--stdin` or `-` to avoid exposing private values in process lists, for example `bun scripts/piu.ts update-request --stdin < request.json` or `bun scripts/piu.ts tool update_request - < payload.json`. Batch commands always read stdin. Each invocation initializes one MCP session shared by all calls. Most results are JSON, while summaries, verification and diagrams can be plain text. Treat responses and environment values as sensitive.
 
 ## Projects (6 tools)
 
@@ -84,7 +84,13 @@ bun scripts/piu.ts search <project_id> <query> [method]
 }
 ```
 
+When replacing a config from a saved snapshot, pass the request’s last read `version` as `expected_version` to `update-request`. On conflict, reload and merge before retrying. Omitting the version permits an unconditional update.
+
 URL resolution: `env.host + collection.path_prefix + request.url`
+
+Use `none`, `bearer` with `token`, `basic` with `username` and `password`, or `api_key` for a raw header. For example, `{"type":"api_key","header_name":"X-API-Key","header_value":"{{key}}"}` sends the value without a prefix. `custom` is unsupported. Configure a matching `auth-apikey-value` variable and limit its path scope. A placeholder alone does not select an injection target.
+
+`get-request` shows masked auth values in `resolved.effective_headers`. Never copy masked values into a config. The editable config, collection and other response fields may contain secrets. Keep them out of logs and transcripts.
 
 ## Environments (8 tools)
 
@@ -140,7 +146,7 @@ Update a single variable without replacing all variables in the environment.
 bun scripts/piu.ts update-variable '{"variable_id":"...","value":"new-token","match_paths":"[\"/admin/*\"]","target_location":"auth-bearer"}'
 ```
 
-Fields: `value`, `match_paths` (JSON array of globs), `target_location` (header, url-param, url-path, body, auth-bearer, auth-basic-username, auth-basic-password, auth-custom), `expires_at` (epoch ms), `priority` (integer), `enabled` (boolean). All optional — only provided fields are updated.
+Fields: `value`, `match_paths` (JSON array of globs), `target_location` (header, url-param, url-path, body, auth-bearer, auth-basic-user, auth-basic-pass, auth-apikey-name, auth-apikey-value), `expires_at` (epoch ms), `priority` (integer), `enabled` (boolean). All optional — only provided fields are updated.
 
 ## Data Models (8 tools)
 
@@ -231,7 +237,9 @@ bun scripts/piu.ts changelog '{"entity_type":"request","entity_id":"...","limit"
 bun scripts/piu.ts diff-sync <project_id> <repo_path>  # Compare repo HEAD vs PIU commit
 ```
 
-`get_sync_status` compares collections and requests (including root requests) with the project commit. When that commit exists, missing or different entity commits set `is_stale`. Use `tool get_sync_status '{"project_id":"..."}'` for raw data including `summary.is_synced`, which also requires repository and commit metadata.
+`get_sync_status` compares collections and requests (including root requests) with the project commit. Check `summary.is_synced` for an exact match across all entities and nonempty project repository and commit metadata. Each `sync_status` is `current`, `missing`, `untracked` (no checkpoint), `different` (unknown direction), `ahead` or `behind`. Only `behind` sets `is_stale`. See `summary.collection_status_counts` and `summary.request_status_counts` for totals by status.
+
+PIU does not have the Git graph. Optionally supply verified ancestry for the recorded checkpoint with `tool get_sync_status '{"project_id":"...","ancestry":{"checkpoint":"CHECKPOINT","relations":{"OLD_SHA":"behind","NEW_SHA":"ahead"}}}'`. For distinct commits, verify `git merge-base --is-ancestor OLD_SHA CHECKPOINT` or `git merge-base --is-ancestor CHECKPOINT NEW_SHA` succeeds before supplying that direction. Omit diverged or unavailable revisions. Evidence for a different checkpoint is ignored.
 
 ## OpenAPI (2 tools)
 
@@ -261,10 +269,14 @@ cat updates.json | bun scripts/piu.ts batch-update-bodies
 cat models.json | bun scripts/piu.ts batch-models
 # Input: {"project_id":"...","models":[{"name":"LoginRequest","fields":[]}]}
 
-# Batch link models to requests
+# Batch link models to requests (use --overwrite only for reviewed replacements)
 cat links.json | bun scripts/piu.ts batch-links
 # Input: [{"request_id":"...","model_type":"request","model_id":"..."}]
 ```
+
+`batch-links` skips occupied slots by default. Set `overwrite: true` on the MCP request or pass `batch-links --overwrite` to replace links. Identical links still count as skipped. Check `updated` (also returned as `linked`), `skipped` and `errors`. For `batch-update-bodies`, include the last read `expected_version` on each item to detect concurrent changes.
+
+`batch-models` accepts optional unique `scan_key` values. Parent, mixin and field IDs can refer to same-project IDs, earlier batch names or unambiguous scan keys. Use `ref_model_key` for an explicit scan-key reference. Create dependencies first. Missing field descriptions default to an empty string.
 
 ## Hyperf import (1 tool)
 

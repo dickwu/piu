@@ -14,6 +14,7 @@
 const MCP_URL = Bun.env.PIU_MCP_URL ?? "http://127.0.0.1:3333/mcp"
 let sid: string | null = null
 let seq = 0
+let session: Promise<void> | undefined
 
 // ── MCP Transport ─────────────────────────────────────────
 
@@ -59,7 +60,8 @@ async function init() {
 }
 
 async function tool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
-  if (!sid) await init()
+  // Stateless servers can complete initialization without returning a session ID.
+  await (session ??= init())
   const r = await rpc("tools/call", { name, arguments: args }, ++seq)
   if (r?.result?.isError) throw new Error(r.result.content?.[0]?.text ?? `Failed: ${name}`)
   if (r?.result) {
@@ -90,8 +92,11 @@ function arg(i: number): string {
   return v
 }
 
-function jsonArg(i: number): Record<string, unknown> {
-  return JSON.parse(arg(i))
+async function jsonArg(i: number): Promise<Record<string, unknown>> {
+  const value = arg(i)
+  const data = value === "--stdin" || value === "-" ? await readStdin() : JSON.parse(value)
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Expected a JSON object")
+  return data as Record<string, unknown>
 }
 
 function stringify(val: unknown): string {
@@ -99,7 +104,8 @@ function stringify(val: unknown): string {
 }
 
 async function readStdin(): Promise<unknown> {
-  return JSON.parse(await Bun.stdin.text())
+  const input = await Bun.stdin.text()
+  try { return JSON.parse(input) } catch { throw new Error("Expected valid JSON on stdin") }
 }
 
 // ── Commands ─────────────────────────────────────────────
@@ -108,27 +114,27 @@ const commands: Record<string, () => Promise<void>> = {
   // ── Project ──
   "list-projects": async () => out(await tool("list_projects")),
   "get-project": async () => out(await tool("get_project", { project_id: arg(1) })),
-  "create-project": async () => out(await tool("create_project", jsonArg(1))),
-  "update-project": async () => out(await tool("update_project", jsonArg(1))),
+  "create-project": async () => out(await tool("create_project", await jsonArg(1))),
+  "update-project": async () => out(await tool("update_project", await jsonArg(1))),
   "delete-project": async () => out(await tool("delete_project", { project_id: arg(1) })),
 
   // ── Collection ──
   "list-collections": async () => out(await tool("list_collections", { project_id: arg(1) })),
   "get-collection": async () => out(await tool("get_collection", { collection_id: arg(1) })),
-  "create-collection": async () => out(await tool("create_collection", jsonArg(1))),
-  "update-collection": async () => out(await tool("update_collection", jsonArg(1))),
+  "create-collection": async () => out(await tool("create_collection", await jsonArg(1))),
+  "update-collection": async () => out(await tool("update_collection", await jsonArg(1))),
   "delete-collection": async () => out(await tool("delete_collection", { collection_id: arg(1) })),
 
   // ── Request ──
   "list-requests": async () => out(await tool("list_requests", { collection_id: arg(1) })),
   "get-request": async () => out(await tool("get_request", { request_id: arg(1) })),
   "create-request": async () => {
-    const a = jsonArg(1)
+    const a = await jsonArg(1)
     if (a.config && typeof a.config !== "string") a.config = JSON.stringify(a.config)
     out(await tool("create_request", a))
   },
   "update-request": async () => {
-    const a = jsonArg(1)
+    const a = await jsonArg(1)
     if (a.config && typeof a.config !== "string") a.config = JSON.stringify(a.config)
     out(await tool("update_request", a))
   },
@@ -138,39 +144,39 @@ const commands: Record<string, () => Promise<void>> = {
   // ── Environment ──
   "list-envs": async () => out(await tool("list_environments", { project_id: arg(1) })),
   "get-env": async () => out(await tool("get_environment", { environment_id: arg(1) })),
-  "create-env": async () => out(await tool("create_environment", jsonArg(1))),
-  "update-env": async () => out(await tool("update_environment", jsonArg(1))),
+  "create-env": async () => out(await tool("create_environment", await jsonArg(1))),
+  "update-env": async () => out(await tool("update_environment", await jsonArg(1))),
   "delete-env": async () => out(await tool("delete_environment", { environment_id: arg(1) })),
-  "activate-env": async () => out(await tool("set_active_environment", jsonArg(1))),
+  "activate-env": async () => out(await tool("set_active_environment", await jsonArg(1))),
   "get-vars": async () => out(await tool("list_env_variables", { environment_id: arg(1) })),
-  "set-vars": async () => out(await tool("set_env_variables", jsonArg(1))),
-  "update-variable": async () => out(await tool("update_variable", jsonArg(1))),
+  "set-vars": async () => out(await tool("set_env_variables", await jsonArg(1))),
+  "update-variable": async () => out(await tool("update_variable", await jsonArg(1))),
 
   // ── Hooks ──
   "list-hooks": async () => out(await tool("list_hooks", { environment_id: arg(1) })),
   "get-hook": async () => out(await tool("get_hook", { hook_id: arg(1) })),
-  "create-hook": async () => out(await tool("create_hook", jsonArg(1))),
-  "update-hook": async () => out(await tool("update_hook", jsonArg(1))),
+  "create-hook": async () => out(await tool("create_hook", await jsonArg(1))),
+  "update-hook": async () => out(await tool("update_hook", await jsonArg(1))),
   "delete-hook": async () => out(await tool("delete_hook", { hook_id: arg(1) })),
 
   // ── Data Models ──
   "list-models": async () => out(await tool("list_models", { project_id: arg(1) })),
   "get-model": async () => out(await tool("get_model", { model_id: arg(1) })),
   "create-model": async () => {
-    const a = jsonArg(1)
+    const a = await jsonArg(1)
     if (a.fields && typeof a.fields !== "string") a.fields = JSON.stringify(a.fields)
     if (a.mixin_model_ids && typeof a.mixin_model_ids !== "string") a.mixin_model_ids = JSON.stringify(a.mixin_model_ids)
     out(await tool("create_model", a))
   },
   "update-model": async () => {
-    const a = jsonArg(1)
+    const a = await jsonArg(1)
     if (a.fields && typeof a.fields !== "string") a.fields = JSON.stringify(a.fields)
     out(await tool("update_model", a))
   },
   "delete-model": async () => out(await tool("delete_model", { model_id: arg(1) })),
   "generate-body": async () => out(await tool("generate_body_from_model", { model_id: arg(1) })),
   "validate": async () => {
-    const a = jsonArg(1)
+    const a = await jsonArg(1)
     if (a.json_body) { a.response_body = a.json_body; delete a.json_body }
     out(await tool("validate_response_against_model", a))
   },
@@ -185,15 +191,15 @@ const commands: Record<string, () => Promise<void>> = {
   },
 
   // ── Model-Request Linking ──
-  "link-model": async () => out(await tool("link_model_to_request", jsonArg(1))),
-  "unlink-model": async () => out(await tool("unlink_model_from_request", jsonArg(1))),
+  "link-model": async () => out(await tool("link_model_to_request", await jsonArg(1))),
+  "unlink-model": async () => out(await tool("unlink_model_from_request", await jsonArg(1))),
   "request-models": async () => out(await tool("get_request_models", { request_id: arg(1) })),
 
   // ── Execution ──
   "execute": async () => out(await tool("execute_request", { request_id: arg(1) })),
 
   // ── Search & Discovery ──
-  "search-entities": async () => out(await tool("search_entities", jsonArg(1))),
+  "search-entities": async () => out(await tool("search_entities", await jsonArg(1))),
   "find-related": async () => {
     const args: Record<string, unknown> = { entity_type: arg(1), entity_id: arg(2) }
     if (Bun.argv[5]) args.max_depth = parseInt(Bun.argv[5])
@@ -205,12 +211,12 @@ const commands: Record<string, () => Promise<void>> = {
   "summary": async () => out(await tool("get_project_summary", { project_id: arg(1) })),
 
   // ── Sync & Changelog ──
-  "changelog": async () => out(await tool("get_changelog", Bun.argv[3] ? jsonArg(1) : {})),
+  "changelog": async () => out(await tool("get_changelog", Bun.argv[3] ? await jsonArg(1) : {})),
   "generate-spec": async () => out(await tool("generate_openapi_spec", { project_id: arg(1) })),
   "get-spec": async () => out(await tool("get_openapi_spec", { project_id: arg(1) })),
 
   // ── Generic ──
-  "tool": async () => out(await tool(arg(1), Bun.argv[4] ? jsonArg(2) : {})),
+  "tool": async () => out(await tool(arg(1), Bun.argv[4] ? await jsonArg(2) : {})),
 
   // ── Workflow: search ──
   "search": async () => {
@@ -227,7 +233,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   // ── Workflow: sync-status ──
   "sync-status": async () => {
-    await init()
     const s = (await tool("get_sync_status", { project_id: arg(1) })) as Record<string, unknown>
     if (!s || typeof s !== "object") { out(s); return }
     const p = (s.project ?? {}) as Record<string, unknown>
@@ -236,6 +241,9 @@ const commands: Record<string, () => Promise<void>> = {
     console.log(`Commit:     ${p.source_commit_id ?? "-"}`)
     if (!p.source_commit_id) console.log("No project commit recorded. Staleness cannot be determined.")
     console.log(`Framework:  ${p.backend_type ?? "-"}`)
+    const summary = (s.summary ?? {}) as Record<string, unknown>
+    if (summary.collection_status_counts) console.log("Collections:", JSON.stringify(summary.collection_status_counts))
+    if (summary.request_status_counts) console.log("Requests:", JSON.stringify(summary.request_status_counts))
     let staleCount = 0
     for (const type of ["collections", "requests"] as const) {
       const entities = ((s[type] ?? []) as Array<Record<string, unknown>>).filter((e) => e.is_stale)
@@ -252,7 +260,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   // ── Workflow: tree ──
   "tree": async () => {
-    await init()
     const data = (await tool("get_project_overview", { project_id: arg(1) })) as Record<string, unknown>
     if (!data || typeof data !== "object") { out(data); return }
     const p = (data.project ?? {}) as Record<string, unknown>
@@ -285,7 +292,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   // ── Workflow: overview ──
   "overview": async () => {
-    await init()
     const data = (await tool("get_project_overview", { project_id: arg(1) })) as Record<string, unknown>
     if (!data || typeof data !== "object") { out(data); return }
     const p = (data.project ?? {}) as Record<string, unknown>
@@ -298,7 +304,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   // ── Workflow: verify ──
   "verify": async () => {
-    await init()
     const data = (await tool("get_project_overview", { project_id: arg(1) })) as Record<string, unknown>
     if (!data || typeof data !== "object") { out(data); return }
     type Row = Record<string, unknown>
@@ -344,7 +349,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   // ── Workflow: diff-sync ──
   "diff-sync": async () => {
-    await init()
     const syncData = (await tool("get_sync_status", { project_id: arg(1) })) as Record<string, unknown>
     if (!syncData || typeof syncData !== "object") { out(syncData); return }
     const project = (syncData.project ?? {}) as Record<string, unknown>
@@ -385,7 +389,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   "batch-requests": async () => {
     const routes = (await readStdin()) as Array<Record<string, unknown>>
-    await init()
     const known = new Map<string, Set<string>>()
     const path = (url: string) => url.replace(/(?<!\{)\{([\w.-]+)\}(?!\})/g, "{{$1}}")
     const key = (r: Record<string, unknown>) => JSON.stringify([r.name, String(r.method).toUpperCase(), path(String(r.url))])
@@ -436,7 +439,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   "batch-collections": async () => {
     const cols = (await readStdin()) as Array<Record<string, unknown>>
-    await init()
     const results: Array<Record<string, unknown>> = []
     for (const col of cols) {
       const r = (await tool("create_collection", col)) as Record<string, unknown> | null
@@ -449,10 +451,9 @@ const commands: Record<string, () => Promise<void>> = {
 
   "batch-update-bodies": async () => {
     const updates = (await readStdin()) as Array<Record<string, unknown>>
-    await init()
     let ok = 0
     for (const upd of updates) {
-      const r = await tool("update_request", { request_id: upd.request_id, config: stringify(upd.config) })
+      const r = await tool("update_request", { request_id: upd.request_id, config: stringify(upd.config), expected_version: upd.expected_version })
       if (r) ok++
       console.error(`  ${r ? "OK" : "FAIL"}: ${upd.name ?? String(upd.request_id).slice(0, 12)}`)
     }
@@ -461,7 +462,6 @@ const commands: Record<string, () => Promise<void>> = {
 
   "batch-models": async () => {
     const data = (await readStdin()) as Record<string, unknown>
-    await init()
     const models = (data.models as Record<string, unknown>[]).map(model => ({
       ...model,
       fields: stringify(model.fields),
@@ -472,8 +472,8 @@ const commands: Record<string, () => Promise<void>> = {
 
   "batch-links": async () => {
     const links = await readStdin()
-    await init()
-    batchResult(await tool("batch_link_models", { links: JSON.stringify(links) }))
+    const overwrite = Bun.argv.slice(3).includes("--overwrite")
+    batchResult(await tool("batch_link_models", { links: JSON.stringify(links), overwrite }))
   },
 }
 
@@ -485,6 +485,8 @@ if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
   console.log(`PIU CLI — MCP client for 58 MCP tools (Bun runtime)
 
 Usage: bun piu.ts <command> [args...]
+  Replace any JSON argument with --stdin or - to read it privately from stdin.
+  Batch commands always read stdin. Use batch-links --overwrite to replace existing links.
 
 Commands:
   Project:     list-projects, get-project, create-project, update-project, delete-project

@@ -23,7 +23,7 @@ interface Route {
 }
 
 const input = await Bun.stdin.text()
-const lines = stripVTControlCharacters(input).split(/\r?\n/).map(line => line.trimStart())
+const lines = stripVTControlCharacters(input).split(/\r?\n/).map(line => line.trim())
 
 // Detect column boundaries from the first separator line.
 // The separator looks like: +--------+----------+------...+
@@ -47,55 +47,64 @@ function extractCells(line: string, boundaries: number[]): string[] {
   return cells
 }
 
-// Find the first separator line to derive column positions
-const separatorLine = lines.find((l) => /^\+(?:-+\+){5,}\s*$/.test(l))
-if (!separatorLine) {
-  console.error("Expected a Hyperf describe:routes table with five columns")
+function fail(message: string): never {
+  console.error(`Invalid Hyperf describe:routes table: ${message}`)
   process.exit(1)
 }
-const boundaries = parseColumnBoundaries(separatorLine)
 
+const start = lines.findIndex(line => /^\+(?:-+\+){5}$/.test(line))
+if (start < 0) fail("expected a five-column separator")
+const separator = lines[start]
+const boundaries = parseColumnBoundaries(separator)
+const headers = ["server", "method", "uri", "action", "middleware"]
 const routes: Route[] = []
-let current: Route | null = null
+let hasHeader = false
 
-for (const line of lines) {
-  // Skip separator lines and empty lines
-  if (line.startsWith("+") || line.trim() === "") continue
-
-  // Must be a data row starting with |
-  if (!line.startsWith("|")) continue
+for (let i = start + 1; i < lines.length; i++) {
+  const line = lines[i]
+  if (!line || line === separator) continue
+  if (line.length !== separator.length || boundaries.some(index => line[index] !== "|")) {
+    fail(`malformed columns at line ${i + 1}`)
+  }
 
   const cells = extractCells(line, boundaries)
-  if (cells.length < 5) continue
+  if (!hasHeader) {
+    if (!headers.every((name, index) => cells[index].toLowerCase() === name)) {
+      fail("expected Server | Method | URI | Action | Middleware")
+    }
+    hasHeader = true
+    continue
+  }
 
   const [server, method, uri, action, mw] = cells
-
-  // Skip header row
-  if (server === "Server") continue
-
-  if (server !== "") {
-    // New route row — server column is populated
-    current = {
-      server,
-      method,
-      uri,
-      action,
-      middleware: mw ? [mw.split("\\").pop() ?? mw] : [],
+  const middleware = mw.split("\\").pop()
+  if (server) {
+    if (!method.split("|").every(m => /^[a-z][a-z0-9-]*$/i.test(m.trim())) ||
+        !uri.startsWith("/") || !action) {
+      fail(`invalid method, URI or action at line ${i + 1}`)
     }
-    routes.push(current)
-  } else if (current && mw) {
-    // Continuation row — only middleware column has content
-    current.middleware.push(mw.split("\\").pop() ?? mw)
+    routes.push({ server, method, uri, action, middleware: middleware ? [middleware] : [] })
+  } else {
+    const current = routes.at(-1)
+    if (!current || method || uri || action || !middleware) {
+      fail(`invalid middleware continuation at line ${i + 1}`)
+    }
+    current.middleware.push(middleware)
   }
 }
+if (!routes.length) fail("no routes found")
 
-// Keep middleware order while removing repeated/global entries.
+// Deduplicate after reading continuations so distinct middleware chains survive.
 const expanded: Route[] = []
+const seen = new Set<string>()
 for (const route of routes) {
-  const middleware = [...new Set(route.middleware.filter(m => m && m !== "CorsMiddleware"))]
-  const methods = new Set(route.method.split("|").map(m => m.trim().toUpperCase()).filter(Boolean))
-  for (const method of methods) {
-    expanded.push({ ...route, method, middleware })
+  const middleware = [...new Set(route.middleware.filter(m => m !== "CorsMiddleware"))]
+  for (const token of route.method.split("|")) {
+    const entry = { ...route, method: token.trim().toUpperCase(), middleware }
+    const key = JSON.stringify(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    expanded.push(entry)
   }
 }
 

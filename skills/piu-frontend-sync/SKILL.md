@@ -24,7 +24,7 @@ This skill bundles `scripts/piu.ts` (relative to this SKILL.md):
 bun scripts/piu.ts <command> [args...]     # MCP client (58 MCP tools)
 ```
 
-Run from this skill directory with Bun and Piu's MCP server enabled. Set `PIU_MCP_URL` if the server differs from `http://127.0.0.1:3333/mcp`. See [piu-mcp](../piu-mcp/SKILL.md) for the tool reference. In the Piu repository, `skills/piu-mcp` is a tracked symlink to `.agents/skills/piu-mcp`. Use `bun scripts/piu.ts --help` for the bundled CLI.
+Run from this skill directory with Bun and Piu's MCP server enabled. Set `PIU_MCP_URL` if the server differs from `http://127.0.0.1:3333/mcp`. See [piu-mcp](../piu-mcp/SKILL.md) for the tool reference. In the Piu repository, `skills/piu-mcp` is a tracked symlink to `.agents/skills/piu-mcp`. Use `bun scripts/piu.ts --help` for the bundled CLI. Replace JSON arguments with `--stdin` or `-` to keep private values out of process lists. Batch commands read stdin and share one MCP session per invocation. For config replacements, include the last read request version as `expected_version` in `update-request` or each `batch-update-bodies` item. Reload and merge on conflict.
 
 ## Prerequisites
 

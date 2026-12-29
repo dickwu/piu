@@ -17,7 +17,7 @@ import { ApiDocsPanel } from './components/api-docs/ApiDocsPanel';
 import { ArrayPickerModal } from './components/ArrayPickerModal';
 import { useSpecStore } from './stores/specStore';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { defaultRequestConfig, type DataChangedEvent } from '@/app/types';
+import { defaultRequestConfig, parseConfig, type DataChangedEvent } from '@/app/types';
 
 export default function Home() {
   const loadCollections = useCollectionStore((s) => s.loadCollections);
@@ -78,19 +78,18 @@ export default function Home() {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const reconcileActiveRequest = () => {
-      const { activeRequestId } = useRequestEditorStore.getState();
+      const { activeRequestId, version, isDirty, setActiveRequest } = useRequestEditorStore.getState();
       if (!activeRequestId) return;
-      const allRequests = useCollectionStore.getState().requests;
-      let found = false;
-      for (const [, reqs] of allRequests) {
-        if (reqs.some((r) => r.id === activeRequestId)) {
-          found = true;
-          break;
+      for (const reqs of useCollectionStore.getState().requests.values()) {
+        const latest = reqs.find((r) => r.id === activeRequestId);
+        if (latest) {
+          if (!isDirty && (version === null || latest.version > version)) {
+            setActiveRequest(latest.id, parseConfig(latest.config), latest.version);
+          }
+          return;
         }
       }
-      if (!found) {
-        useRequestEditorStore.getState().setActiveRequest(null, defaultRequestConfig());
-      }
+      setActiveRequest(null, defaultRequestConfig(), null);
     };
 
     const reloadAllRequests = async (projectId: string | null) => {
@@ -122,7 +121,7 @@ export default function Home() {
             } else {
               useProjectStore.setState({ activeProjectId: null });
             }
-            useRequestEditorStore.getState().setActiveRequest(null, defaultRequestConfig());
+            useRequestEditorStore.getState().setActiveRequest(null, defaultRequestConfig(), null);
           }
         }
 

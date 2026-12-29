@@ -49,7 +49,7 @@ export function Sidebar() {
     setSettingsDrawerCollectionId,
   } = useCollectionStore();
 
-  const { activeRequestId, setActiveRequest } = useRequestEditorStore();
+  const { setActiveRequest } = useRequestEditorStore();
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
 
   // Collection form modal state
@@ -61,7 +61,7 @@ export function Sidebar() {
   // Request form modal state
   const [reqFormOpen, setReqFormOpen] = useState(false);
   const [reqFormMode, setReqFormMode] = useState<'create' | 'edit'>('create');
-  const [reqFormRequestId, setReqFormRequestId] = useState<string | null>(null);
+  const [reqFormRequest, setReqFormRequest] = useState<ApiRequest | null>(null);
   const [reqFormCollectionId, setReqFormCollectionId] = useState<string | null>(null);
 
   // Project history modal state
@@ -166,21 +166,21 @@ export function Sidebar() {
   const openRequestCreate = useCallback((collectionId: string) => {
     setSelectedCollection(collectionId);
     setReqFormMode('create');
-    setReqFormRequestId(null);
+    setReqFormRequest(null);
     setReqFormCollectionId(collectionId);
     setReqFormOpen(true);
   }, [setSelectedCollection]);
 
   const openRequestEdit = useCallback((req: ApiRequest) => {
     setReqFormMode('edit');
-    setReqFormRequestId(req.id);
+    setReqFormRequest(req);
     setReqFormCollectionId(req.collection_id);
     setReqFormOpen(true);
   }, []);
 
   const handleCloseReqForm = useCallback(() => {
     setReqFormOpen(false);
-    setReqFormRequestId(null);
+    setReqFormRequest(null);
     setReqFormCollectionId(null);
   }, []);
 
@@ -219,17 +219,6 @@ export function Sidebar() {
     [collections, modal, deleteCollection, activeProjectId, loadCollections],
   );
 
-  const findRequestById = useCallback(
-    (requestId: string): ApiRequest | undefined => {
-      for (const reqs of requests.values()) {
-        const found = reqs.find((r) => r.id === requestId);
-        if (found) return found;
-      }
-      return undefined;
-    },
-    [requests],
-  );
-
   const handleSaveReqForm = useCallback(
     async (data: { name: string; method: string; url: string }) => {
       const { path: cleanUrl, params: parsedParams } = parseQueryParamsFromUrl(data.url);
@@ -251,38 +240,34 @@ export function Sidebar() {
         if (req.collection_id) {
           setSelectedCollection(req.collection_id);
         }
-        setActiveRequest(req.id, parseConfig(req.config));
-      } else if (reqFormMode === 'edit' && reqFormRequestId) {
-        const existing = findRequestById(reqFormRequestId);
-        if (existing) {
-          const existingConfig = parseConfig(existing.config);
-          const updatedConfig = {
-            ...existingConfig,
-            method: data.method,
-            url: cleanUrl,
-            params: [...existingConfig.params, ...parsedParams],
-          };
-          await updateRequest(reqFormRequestId, {
-            name: data.name,
-            config: JSON.stringify(updatedConfig),
-          });
-          // Sync RequestEditor if this is the active request
-          if (reqFormRequestId === activeRequestId) {
-            setActiveRequest(reqFormRequestId, updatedConfig);
-          }
+        setActiveRequest(req.id, parseConfig(req.config), req.version);
+      } else if (reqFormMode === 'edit' && reqFormRequest) {
+        const existingConfig = parseConfig(reqFormRequest.config);
+        const updatedConfig = {
+          ...existingConfig,
+          method: data.method,
+          url: cleanUrl,
+          params: [...existingConfig.params, ...parsedParams],
+        };
+        const saved = await updateRequest(reqFormRequest.id, {
+          expected_version: reqFormRequest.version,
+          name: data.name,
+          config: JSON.stringify(updatedConfig),
+        });
+        const editor = useRequestEditorStore.getState();
+        if (saved.id === editor.activeRequestId && !editor.isDirty) {
+          setActiveRequest(saved.id, updatedConfig, saved.version);
         }
       }
       handleCloseReqForm();
     },
     [
       reqFormMode,
-      reqFormRequestId,
+      reqFormRequest,
       reqFormCollectionId,
       activeProjectId,
-      activeRequestId,
       createRequest,
       updateRequest,
-      findRequestById,
       setSelectedRequest,
       setSelectedCollection,
       setActiveRequest,
@@ -299,7 +284,7 @@ export function Sidebar() {
         setSelectedCollection(request.collection_id);
       }
       const config = parseConfig(request.config);
-      setActiveRequest(request.id, config);
+      setActiveRequest(request.id, config, request.version);
       openRequestModal();
     },
     [setSelectedRequest, setSelectedCollection, setActiveRequest, openRequestModal],
@@ -319,9 +304,6 @@ export function Sidebar() {
     [collFormCollection],
   );
 
-  const reqFormRequest = reqFormRequestId
-    ? findRequestById(reqFormRequestId)
-    : undefined;
   const reqFormConfig = reqFormRequest
     ? parseConfig(reqFormRequest.config)
     : undefined;
@@ -597,7 +579,7 @@ export function Sidebar() {
               } else if (activeProjectId) {
                 // Create root request
                 setReqFormMode('create');
-                setReqFormRequestId(null);
+                setReqFormRequest(null);
                 setReqFormCollectionId(null);
                 setReqFormOpen(true);
               }

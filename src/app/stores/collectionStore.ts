@@ -44,6 +44,7 @@ interface CollectionStore {
     updates: {
       name?: string;
       config?: string;
+      expected_version?: number;
       collection_id?: string | null;
       sort_order?: number;
       move_to_root?: boolean;

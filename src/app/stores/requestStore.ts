@@ -4,29 +4,32 @@ import { defaultRequestConfig } from '@/app/types';
 
 interface RequestEditorStore {
   activeRequestId: string | null;
+  version: number | null;
   config: RequestConfig;
   activeTab: 'params' | 'headers' | 'body' | 'auth' | 'info';
   isDirty: boolean;
   requestModalOpen: boolean;
 
-  setActiveRequest: (id: string | null, config: RequestConfig) => void;
+  setActiveRequest: (id: string | null, config: RequestConfig, version: number | null) => void;
   updateConfig: (updates: Partial<RequestConfig>) => void;
   setActiveTab: (tab: 'params' | 'headers' | 'body' | 'auth' | 'info') => void;
-  resetDirty: () => void;
+  markSaved: (id: string, expectedVersion: number, config: RequestConfig, version: number) => void;
   openRequestModal: () => void;
   closeRequestModal: () => void;
 }
 
 export const useRequestEditorStore = create<RequestEditorStore>((set) => ({
   activeRequestId: null,
+  version: null,
   config: defaultRequestConfig(),
   activeTab: 'params',
   isDirty: false,
   requestModalOpen: false,
 
-  setActiveRequest: (id, config) =>
+  setActiveRequest: (id, config, version) =>
     set({
       activeRequestId: id,
+      version,
       config,
       isDirty: false,
     }),
@@ -38,7 +41,11 @@ export const useRequestEditorStore = create<RequestEditorStore>((set) => ({
     })),
 
   setActiveTab: (tab) => set({ activeTab: tab }),
-  resetDirty: () => set({ isDirty: false }),
+  markSaved: (id, expectedVersion, config, version) =>
+    set((state) => {
+      if (state.activeRequestId !== id || state.version !== expectedVersion) return state;
+      return { version, isDirty: state.config !== config };
+    }),
   openRequestModal: () => set({ requestModalOpen: true }),
   closeRequestModal: () => set({ requestModalOpen: false }),
 }));

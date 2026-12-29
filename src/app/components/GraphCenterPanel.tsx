@@ -56,7 +56,7 @@ export function GraphCenterPanel() {
       if (found) {
         const config = parseConfig(found.config);
         const { setActiveRequest, openRequestModal } = useRequestEditorStore.getState();
-        setActiveRequest(found.id, config);
+        setActiveRequest(found.id, config, found.version);
         openRequestModal();
         useCollectionStore.getState().setSelectedRequest(found.id);
         if (found.collection_id) {

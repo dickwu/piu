@@ -33,13 +33,12 @@ const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'
 
 export function RequestEditor() {
   const { message } = App.useApp();
-  const { activeRequestId, config, activeTab, isDirty, updateConfig, setActiveTab } =
+  const { activeRequestId, config, version, activeTab, isDirty, updateConfig, setActiveTab } =
     useRequestEditorStore();
   const updateRequest = useCollectionStore((s) => s.updateRequest);
   const collections = useCollectionStore((s) => s.collections);
   const requests = useCollectionStore((s) => s.requests);
   const { executeRequest, cancelRequest, loading, requestId } = useResponseStore();
-  const resetDirty = useRequestEditorStore((s) => s.resetDirty);
   const activeEnvironment = useEnvironmentStore((s) => s.activeEnvironment);
   const [showConfigModal, setShowConfigModal] = useState(false);
 
@@ -58,12 +57,13 @@ export function RequestEditor() {
   const basePart = hostPart + prefixPart;
 
   const handleSave = useCallback(async () => {
-    if (!activeRequestId) return;
-    await updateRequest(activeRequestId, {
+    if (!activeRequestId || version === null) return;
+    const saved = await updateRequest(activeRequestId, {
+      expected_version: version,
       config: JSON.stringify(config),
     });
-    if (useRequestEditorStore.getState().config === config) resetDirty();
-  }, [activeRequestId, config, updateRequest, resetDirty]);
+    useRequestEditorStore.getState().markSaved(activeRequestId, version, config, saved.version);
+  }, [activeRequestId, config, updateRequest, version]);
 
   const handleSend = useCallback(async () => {
     if (!activeRequestId || useResponseStore.getState().loading) return;
@@ -201,7 +201,7 @@ export function RequestEditor() {
         </Space.Compact>
         <Space.Compact>
           {isDirty && (
-            <Button icon={<SaveOutlined />} onClick={handleSave}>
+            <Button icon={<SaveOutlined />} onClick={() => handleSave().catch((err) => message.error(String(err)))}>
               Save
             </Button>
           )}

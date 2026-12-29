@@ -33,6 +33,7 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
   const [response, setResponse] = useState<HttpResponse | null>(null);
   const [execError, setExecError] = useState<string | null>(null);
   const [config, setConfig] = useState<RequestConfig | null>(null);
+  const [version, setVersion] = useState<number | null>(null);
   const [configLoading, setConfigLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('body');
   const run = useRef<string | null>(null);
@@ -48,10 +49,13 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
       return;
     }
 
+    setVersion(null);
     setConfigLoading(true);
     invoke<ApiRequest | null>('get_request', { id: requestId })
       .then((req) => {
-        if (!stale) setConfig(req ? parseConfig(req.config) : null);
+        if (stale) return;
+        setConfig(req ? parseConfig(req.config) : null);
+        setVersion(req?.version ?? null);
       })
       .catch(() => {
         if (!stale) setConfig(null);
@@ -81,7 +85,7 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
   }, []);
 
   const handleExecute = useCallback(async () => {
-    if (!requestId || !config || run.current) return;
+    if (!requestId || !config || version === null || run.current) return;
 
     unlistenRef.current?.();
     setExecuting(true);
@@ -93,11 +97,12 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
 
     try {
       // Save edited config before executing
-      await invoke('update_request', {
-        input: { id: requestId, config: JSON.stringify(config) },
+      const saved = await invoke<ApiRequest>('update_request', {
+        input: { id: requestId, config: JSON.stringify(config), expected_version: version },
       });
 
       if (run.current !== executionId) return;
+      setVersion(saved.version);
       const unlisten = await listen<ExecutionProgress>(
         'request-progress',
         (event) => {
@@ -131,7 +136,7 @@ export function TryItPanel({ requestId, serverUrl, path, method }: Props) {
       setExecError(err instanceof Error ? err.message : String(err));
       setExecuting(false);
     }
-  }, [requestId, config]);
+  }, [requestId, config, version]);
 
   if (!requestId) {
     return (

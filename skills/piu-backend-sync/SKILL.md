@@ -216,6 +216,17 @@ cat updates.json | bun scripts/piu.ts batch-update-bodies
 
 ## Step 6: Verification
 
+Before comparing auth, drop null fields from both objects and ignore absent fields. Preserve empty strings and all supplied values.
+
+For a local macOS restart check, run `bash scripts/restart-piu.sh` or follow these steps manually.
+
+1. Quit Piu gracefully once with **Piu → Quit Piu** (⌘Q).
+2. Poll `pgrep -x Piu` every second for up to 30 seconds. Proceed only when it returns 1 (no matches). Abort on timeout or a polling error.
+3. Run `open -a Piu`. Wait up to 30 seconds for a successful MCP `initialize` response from `http://127.0.0.1:3333/mcp`.
+4. If launch fails or MCP times out, wait two seconds, run `open -a Piu` once more without quitting again, and repeat the MCP wait. If the retry fails, stop and keep the previous checkpoint.
+
+On success, reconnect with a fresh session and repeat readback.
+
 ```bash
 # Project overview
 bun scripts/piu.ts overview PROJECT_ID

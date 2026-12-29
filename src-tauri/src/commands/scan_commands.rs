@@ -93,6 +93,13 @@ pub async fn import_hyperf_scan(input: ImportScanInput) -> Result<ScanImportRepo
 // Core import logic
 // ============================================================================
 
+const RETRY: &str = "Restart Piu, run sync-status and verify the stored state before retrying.";
+const ROLLBACK: &str = "Rollback is attempted for this scan only.";
+
+fn models_failed(error: impl std::fmt::Display) -> String {
+    format!("models: Cannot merge models or record changes: {error}. {ROLLBACK} {RETRY}")
+}
+
 async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportReport> {
     let mut report = ScanImportReport {
         created: Vec::new(),
@@ -109,28 +116,46 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
     // Step 1: Parse & validate
     // ------------------------------------------------------------------
     let scan: ScanData = serde_json::from_str(scan_json.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("Invalid scan JSON: {}", e))?;
+        .map_err(|e| format!("parse: Invalid scan JSON: {e}. Fix the input and retry. No scan changes were made."))?;
 
-    let mut validation_warnings = validate_scan(&scan)?;
+    let invalid = |reason: String| {
+        format!("validation: {reason}. Fix the scan and retry. No scan changes were made.")
+    };
+    let mut validation_warnings = validate_scan(&scan).map_err(invalid)?;
     report.warnings.append(&mut validation_warnings);
 
-    detect_cycles(&scan.models)?;
+    detect_cycles(&scan.models).map_err(invalid)?;
 
     // ------------------------------------------------------------------
     // Allocate IDs up front so even forward references are merged before comparing versions.
-    if crate::db::get_project(project_id).await?.is_none() {
-        return Err(format!("Unknown project {project_id}").into());
-    }
-    let conn = get_connection().await?;
-    let tx = crate::db::begin_immediate(&conn).await?;
+    if crate::db::get_project(project_id)
+        .await
+        .map_err(|e| {
+            format!("project: Cannot read project: {e}. No scan changes were made. {RETRY}")
+        })?
+        .is_none()
     {
-        let existing = crate::db::models::list_models_on(&conn, project_id).await?;
+        return Err(
+            format!("project: Unknown project {project_id}. Check the project ID and retry. No scan changes were made.")
+                .into(),
+        );
+    }
+    let conn = get_connection().await.map_err(|e| {
+        format!("begin: Cannot start the import: {e}. No scan changes were made. {RETRY}")
+    })?;
+    let tx = crate::db::begin_immediate(&conn).await.map_err(|e| {
+        format!("begin: Cannot start the import: {e}. No scan changes were made. {RETRY}")
+    })?;
+    {
+        let existing = crate::db::models::list_models_on(&conn, project_id)
+            .await
+            .map_err(models_failed)?;
         let mut keyed = HashMap::new();
         let mut manual = HashMap::new();
         for model in &existing {
             if let Some(key) = &model.scan_key {
                 if keyed.insert(key, model).is_some() {
-                    return Err(format!("Ambiguous existing scan key: {key}").into());
+                    return Err(format!("models: Ambiguous existing scan key: {key}. Resolve duplicate keys and retry. No scan changes were made.").into());
                 }
             } else {
                 manual
@@ -146,7 +171,7 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                 Some(&old) => Some(old),
                 None => match manual.get(&model.name).map(Vec::as_slice) {
                     Some([old]) => Some(*old),
-                    Some(_) => return Err(format!("Ambiguous model name: {}", model.name).into()),
+                    Some(_) => return Err(format!("models: Ambiguous model name: {}. Resolve duplicate names and retry. No scan changes were made.", model.name).into()),
                     None => None,
                 },
             };
@@ -172,13 +197,14 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                 .iter()
                 .filter_map(|key| ids.get(key))
                 .collect();
-            let mixin_json = serde_json::to_string(&mixins)?;
+            let mixin_json = serde_json::to_string(&mixins).map_err(models_failed)?;
             let metadata = serde_json::json!({
                 "source_class": model.source_class,
                 "source_description": model.description,
             })
             .to_string();
-            let merged = merge_fields(old.map_or("[]", |m| m.fields.as_str()), &model.fields)?;
+            let merged = merge_fields(old.map_or("[]", |m| m.fields.as_str()), &model.fields)
+                .map_err(|e| format!("models: Invalid stored fields: {e}. {ROLLBACK} Repair the stored model fields before retrying."))?;
             let fields = resolve_field_refs(&merged, &ids);
             report.inheritance_chains += usize::from(parent.is_some());
             report.mixin_links += mixins.len();
@@ -216,7 +242,7 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                     "UPDATE data_models SET name=?1, description=?2, fields=?3, version=version+1,
                      updated_at=?4, scan_key=?5, scan_metadata=?6, parent_model_id=?7, mixin_model_ids=?8 WHERE id=?9",
                     turso::params![model.name.clone(), description, fields, now, model.key.clone(), metadata, parent, mixin_json, id.as_str()],
-                ).await?;
+                ).await.map_err(models_failed)?;
                 report.updated.push(model.name.clone());
                 (
                     old.version + 1,
@@ -229,7 +255,7 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                      parent_model_id, mixin_model_ids, scan_key, scan_metadata)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10)",
                     turso::params![id.as_str(), project_id, model.name.clone(), model.description.clone(), fields, now, parent, mixin_json, model.key.clone(), metadata],
-                ).await?;
+                ).await.map_err(models_failed)?;
                 report.created.push(model.name.clone());
                 (
                     1,
@@ -246,18 +272,23 @@ async fn do_import(project_id: &str, scan_json: &str) -> DbResult<ScanImportRepo
                 &summary,
                 diff.as_deref(),
             )
-            .await?;
+            .await
+            .map_err(models_failed)?;
         }
         if !scan.routes.is_empty() {
-            link_routes(&conn, project_id, &scan.routes, &ids, &mut report).await?;
+            link_routes(&conn, project_id, &scan.routes, &ids, &mut report)
+                .await
+                .map_err(|e| {
+                    format!("links: Cannot link requests to models: {e}. {ROLLBACK} {RETRY}")
+                })?;
         }
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(|e| format!("commit: Could not confirm the scan commit: {e}. Restart Piu, run sync-status and verify models and links before retrying missing changes."))?;
     drop(conn);
     if let Err(error) = crate::db::relations::rebuild_entity_relations(project_id).await {
-        report
-            .warnings
-            .push(format!("Imported, but relation refresh failed: {error}"));
+        report.warnings.push(format!(
+            "relations: Imported, but relation refresh failed: {error}. Scan committed. Check the model graph before continuing."
+        ));
     }
     Ok(report)
 }
@@ -707,6 +738,41 @@ mod tests {
     use crate::db;
 
     #[tokio::test]
+    async fn invalid_scan_errors_preserve_causes() {
+        let input = r#"{"scanner":"hyperf","models":"bad-value"}"#;
+        let cause = serde_json::from_str::<ScanData>(input).unwrap_err();
+        let error = do_import("p", input).await.unwrap_err().to_string();
+        assert!(error.starts_with(&format!("parse: Invalid scan JSON: {cause}")));
+
+        for (models, cause) in [
+            (
+                r#"[{"name":"User","key":"a","parent_key":"a"}]"#,
+                "Cycle detected in model hierarchy: 'a' -> 'a'",
+            ),
+            (
+                r#"[{"name":"User","key":"a"},{"name":"User","key":"b"}]"#,
+                "Empty or duplicate model name: User",
+            ),
+            (
+                r#"[{"name":"User","key":"a","fields":[{"name":"age","field_type":""}]}]"#,
+                "Invalid or duplicate field in User: age",
+            ),
+            (
+                r#"[{"name":"User","key":"a"},{"name":"Team","key":"a"}]"#,
+                "Duplicate model key 'a' at indices 0 and 1",
+            ),
+        ] {
+            let input = format!(r#"{{"scanner":"hyperf","models":{models}}}"#);
+            let error = do_import("p", &input).await.unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("validation: {cause}")),
+                "{error}"
+            );
+            assert!(error.contains("No scan changes"));
+        }
+    }
+
+    #[tokio::test]
     async fn repeat_scan_keeps_versions_and_merges_route_links() -> DbResult<()> {
         db::init_db(std::path::Path::new(":memory:")).await?;
         db::create_project("p", "Fixture", None, None, None, None).await?;
@@ -790,14 +856,38 @@ mod tests {
         let next = resolve_request(None, "r").await?;
         assert_eq!(next.config.headers[0].value, "Bearer b");
 
-        // Force a failure after the model insert and before the scan commits.
+        db::create_request(
+            "other",
+            None,
+            "p",
+            "Other",
+            Some(r#"{"method":"POST","url":"/other"}"#),
+            None,
+        )
+        .await?;
+        // Fail changelog writes first after a model insert, then after a request update.
         db::get_connection()
             .await?
             .execute("DROP TABLE changelog", ())
             .await?;
         let single = r#"{"scanner":"hyperf","models":[{"name":"Root","key":"root"}]}"#;
-        assert!(do_import("p", single).await.is_err());
+        let error = do_import("p", single).await.unwrap_err().to_string();
+        assert!(error.starts_with("models:"));
+        assert!(error.contains("changelog"), "{error}");
+        assert!(error.contains("Rollback"));
+        assert!(error.contains("sync-status"));
         assert_eq!(db::list_models("p").await?.len(), 2);
+
+        let before = db::get_request("other").await?.unwrap();
+        let links = scan.replace("/users/{id}", "/other");
+        let error = do_import("p", &links).await.unwrap_err().to_string();
+        assert!(error.starts_with("links:"));
+        assert!(error.contains("changelog"), "{error}");
+        assert!(error.contains("Rollback"));
+        let after = db::get_request("other").await?.unwrap();
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.config, before.config);
+
         db::get_connection()
             .await?
             .execute_batch(db::changelog::get_table_sql())

@@ -3810,9 +3810,48 @@ mod sync_status_tests {
     }
 }
 #[cfg(test)]
+#[tokio::test]
+async fn scan_error_includes_project_and_cause() {
+    let error = PiuMcp::new()
+        .import_hyperf_scan(Parameters(
+            crate::commands::scan_commands::ImportScanInput {
+                project_id: "fixture".into(),
+                scan_json: r#"{"scanner":"hyperf","models":[]}"#.into(),
+            },
+        ))
+        .await
+        .unwrap_err();
+    let data = error.data.unwrap();
+    assert_eq!(data["project_id"], "fixture");
+    assert_eq!(data["committed"], false);
+    let warning = data["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("validation: Scan data contains no models"));
+    assert!(error.message.contains(warning));
+}
+
+#[cfg(test)]
 mod auth_preview_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn auth_readback_omits_missing_and_legacy_null_fields() {
+        let auth = json!({"type":"api_key","header_name":"X-Access","header_value":"fixture"});
+        let mut legacy = auth.clone();
+        for key in ["token", "username", "password"] {
+            legacy[key] = serde_json::Value::Null;
+        }
+        for input in [auth.clone(), legacy, json!({"type":"none"})] {
+            let config: http::types::RequestConfig =
+                serde_json::from_value(json!({"method":"GET","url":"/","auth":input})).unwrap();
+            let expected = if input["type"] == "none" {
+                &input
+            } else {
+                &auth
+            };
+            assert_eq!(&serde_json::to_value(config).unwrap()["auth"], expected);
+        }
+    }
 
     #[test]
     fn preview_masks_only_complete_supported_auth_headers() {

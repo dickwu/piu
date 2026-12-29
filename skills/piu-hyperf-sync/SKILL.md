@@ -359,10 +359,17 @@ piu model-graph PROJECT_ID
 piu tool get_sync_status '{"project_id":"PROJECT_ID"}'
 ```
 
-Compare routes and links with the source. Run `piu verify PROJECT_ID` only when real GET calls and response hooks are appropriate. A sync status summary alone cannot establish commit ancestry, model links or durability.
+Compare routes and links with the source. Before comparing auth, drop null fields from both objects and ignore absent fields. Preserve empty strings and all supplied values. Run `piu verify PROJECT_ID` only when real GET calls and response hooks are appropriate. A sync status summary alone cannot establish commit ancestry, model links or durability.
 
 1. Keep the previous project checkpoint. Reconcile every failed write and warning. Record expected counts by collection, root requests, models and linked slots, plus changed IDs, versions, description hashes and `source_commit_id` values. Check the scan report and batch totals against read-back.
-2. **Fully quit and restart Piu before advancing the project sync checkpoint.** Reconnect to the same database with a new MCP session. Repeat the checks above, enumerate requests and models, and re-read changed records by ID. Verify counts, links, descriptions, versions and revisions against the expected values. Include early and late batches and previously refreshed requests. Never print raw configs.
+2. **Fully quit and restart Piu before advancing the project sync checkpoint.** On macOS, follow these steps manually or use `bash ../piu-backend-sync/scripts/restart-piu.sh` if installed.
+
+   1. Quit Piu gracefully once with **Piu → Quit Piu** (⌘Q).
+   2. Poll `pgrep -x Piu` every second for up to 30 seconds. Proceed only when it returns 1 (no matches). Abort on timeout or a polling error.
+   3. Run `open -a Piu`. Wait up to 30 seconds for a successful MCP `initialize` response from `http://127.0.0.1:3333/mcp`.
+   4. If launch fails or MCP times out, wait two seconds, run `open -a Piu` once more without quitting again, and repeat the MCP wait. If the retry fails, stop and keep the previous checkpoint.
+
+   Reconnect to the same database with a new MCP session. Repeat the checks above, enumerate requests and models, and re-read changed records by ID. Verify counts, links, descriptions, versions and revisions against the expected values. Include early and late batches and previously refreshed requests. Never print raw configs.
 3. On a transaction error, missing row, reverted version, mismatch, incomplete check or unavailable restart, leave the checkpoint unchanged. Follow [recovery](references/appendix.md#checkpoint-and-recovery). Only after successful post-restart verification run `piu update-project '{"project_id":"PROJECT_ID","source_commit_id":"COMMIT"}'` with the actual commit, then re-read the project and run `piu sync-status PROJECT_ID`.
 
 Keep the manifest outside the checkout. Report the scanned commit, counts, warnings, unresolved conflicts and verification scope. Remove the private temporary export after recording results.

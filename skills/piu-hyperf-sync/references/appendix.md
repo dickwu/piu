@@ -76,7 +76,7 @@ Steps 7.2–7.3 use a private directory outside both the checkout and temporary 
 
 Keep a separate pending journal of batch IDs, expected counts, versions, description hashes, revisions, model links, conflicts and failures. Include dependency mappings and extraction tool versions. Never record secrets, transport errors verbatim or full configs.
 
-- On transaction failure or a lost reply, stop writing. Restart Piu and read the durable state in a fresh session. Check the import separately from independently committed batches. A same-session read or a successful scan report alone cannot prove durability.
+- On transaction failure or a lost reply, stop writing. Use the [restart procedure](../SKILL.md#phase-6-verify-and-record-progress) to restart Piu and read the durable state in a fresh session. Check the import separately from independently committed batches. A same-session read or a successful scan report alone cannot prove durability.
 - Compare by ID and stable key. Reapply only missing or stale changes after reviewing newer edits. Re-read skipped requests, preserve existing links and reconcile counts, warnings and versions. Repeat the restart check after repairs.
 - After [Phase 6](../SKILL.md#phase-6-verify-and-record-progress) succeeds, verify the saved project revision, then atomically rename the candidate over the previous manifest on the same filesystem. If interrupted between these writes, compare both revisions and reverify Piu before promoting or rebuilding the candidate. Keep the pending journal until they agree.
 

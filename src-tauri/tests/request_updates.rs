@@ -45,24 +45,19 @@ async fn rapid_request_updates_survive_restart() -> DbResult<()> {
         for order in 1..=64 {
             writes.spawn(db::update_request(
                 "r",
-                None,
-                None,
-                None,
-                Some(order),
-                false,
-                None,
-                None,
+                db::UpdateRequestParams {
+                    sort_order: Some(order),
+                    ..Default::default()
+                },
             ));
         }
         writes.spawn(db::update_request(
             "r",
-            None,
-            Some(r#"{"description":"new","responseModelId":"m"}"#),
-            None,
-            None,
-            false,
-            Some(Some("new")),
-            None,
+            db::UpdateRequestParams {
+                config: Some(r#"{"description":"new","responseModelId":"m"}"#),
+                source_commit_id: Some(Some("new")),
+                ..Default::default()
+            },
         ));
         while let Some(result) = writes.join_next().await {
             result?.map_err(|e| format!("update: {e}"))?;
@@ -70,13 +65,12 @@ async fn rapid_request_updates_survive_restart() -> DbResult<()> {
         // A model link or editor may still hold the original config.
         let conflict = db::update_request(
             "r",
-            None,
-            Some("{}"),
-            None,
-            None,
-            false,
-            Some(Some("old")),
-            Some(1),
+            db::UpdateRequestParams {
+                config: Some("{}"),
+                source_commit_id: Some(Some("old")),
+                expected_version: Some(1),
+                ..Default::default()
+            },
         )
         .await
         .unwrap_err();
@@ -103,11 +97,15 @@ async fn rapid_request_updates_survive_restart() -> DbResult<()> {
         .await?
         .execute("DROP TABLE changelog", ())
         .await?;
-    assert!(
-        db::update_request("r", Some("failed"), None, None, None, false, None, None)
-            .await
-            .is_err()
-    );
+    assert!(db::update_request(
+        "r",
+        db::UpdateRequestParams {
+            name: Some("failed"),
+            ..Default::default()
+        }
+    )
+    .await
+    .is_err());
     let unchanged = db::get_request("r").await?.unwrap();
     assert_eq!(unchanged.name, "Test");
     assert_eq!(unchanged.version, saved.version);

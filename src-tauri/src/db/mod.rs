@@ -31,7 +31,7 @@ pub use environments::{EnvVariable, EnvVariableTuple, Environment};
 pub use hooks::{EnvHook, EnvHookTarget};
 pub use models::DataModel;
 pub use projects::Project;
-pub use requests::ApiRequest;
+pub use requests::{ApiRequest, UpdateRequestParams};
 
 // ============ Connection and Initialization ============
 

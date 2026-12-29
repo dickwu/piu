@@ -88,16 +88,27 @@ pub async fn create_request(
     })
 }
 
-pub async fn update_request(
-    id: &str,
-    name: Option<&str>,
-    config: Option<&str>,
-    collection_id: Option<&str>,
-    sort_order: Option<i64>,
-    move_to_root: bool,
-    source_commit_id: Option<Option<&str>>,
-    expected_version: Option<i64>,
-) -> DbResult<ApiRequest> {
+#[derive(Default)]
+pub struct UpdateRequestParams<'a> {
+    pub name: Option<&'a str>,
+    pub config: Option<&'a str>,
+    pub collection_id: Option<&'a str>,
+    pub sort_order: Option<i64>,
+    pub move_to_root: bool,
+    pub source_commit_id: Option<Option<&'a str>>,
+    pub expected_version: Option<i64>,
+}
+
+pub async fn update_request(id: &str, params: UpdateRequestParams<'_>) -> DbResult<ApiRequest> {
+    let UpdateRequestParams {
+        name,
+        config,
+        collection_id,
+        sort_order,
+        move_to_root,
+        source_commit_id,
+        expected_version,
+    } = params;
     // Keep the read, target collection lookup, write and changelog in one scope.
     // Callers replacing a config snapshot also supply the version they edited.
     let conn = get_connection().await?;

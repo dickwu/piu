@@ -76,13 +76,15 @@ pub async fn update_request(input: UpdateRequestInput) -> Result<db::ApiRequest,
     let source_commit_id_ref = input.source_commit_id.as_ref().map(|opt| opt.as_deref());
     db::update_request(
         &input.id,
-        input.name.as_deref(),
-        input.config.as_deref(),
-        input.collection_id.as_deref(),
-        input.sort_order,
-        input.move_to_root,
-        source_commit_id_ref,
-        input.expected_version,
+        db::UpdateRequestParams {
+            name: input.name.as_deref(),
+            config: input.config.as_deref(),
+            collection_id: input.collection_id.as_deref(),
+            sort_order: input.sort_order,
+            move_to_root: input.move_to_root,
+            source_commit_id: source_commit_id_ref,
+            expected_version: input.expected_version,
+        },
     )
     .await
     .map_err(|e| e.to_string())

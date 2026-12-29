@@ -150,31 +150,6 @@ impl BatchModelRefs {
     }
 }
 
-#[cfg(test)]
-mod batch_ref_tests {
-    use super::*;
-
-    #[test]
-    fn resolves_project_scan_keys_and_batch_names_without_losing_custom_fields() {
-        let mut refs = BatchModelRefs::default();
-        refs.insert("1".into(), Some("App/User"), None);
-        refs.insert("2".into(), Some("App/Team"), Some("Team"));
-        assert_eq!(
-            refs.mixins(r#"["App/User", "Team", "2"]"#).unwrap(),
-            r#"["1","2","2"]"#
-        );
-        let json = refs.fields(r#"[{"name":"user","field_type":"object","required":true,"ref_model_key":"App/User","extra":42}]"#).unwrap();
-        let fields: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(fields[0]["ref_model_id"], "1");
-        assert_eq!(fields[0]["description"], "");
-        assert_eq!(fields[0]["extra"], 42);
-        assert!(fields[0].get("ref_model_key").is_none());
-        assert!(refs.resolve("Unknown").is_err());
-        refs.insert("3".into(), Some("App/User"), None);
-        assert!(refs.resolve("App/User").is_err());
-    }
-}
-
 /// Collected while editing entities, then written in the same transaction.
 struct PendingChangelog {
     entity_type: &'static str,
@@ -896,4 +871,29 @@ fn dfs_detect_cycle(
     visited.remove(&node);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod batch_ref_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_project_scan_keys_and_batch_names_without_losing_custom_fields() {
+        let mut refs = BatchModelRefs::default();
+        refs.insert("1".into(), Some("App/User"), None);
+        refs.insert("2".into(), Some("App/Team"), Some("Team"));
+        assert_eq!(
+            refs.mixins(r#"["App/User", "Team", "2"]"#).unwrap(),
+            r#"["1","2","2"]"#
+        );
+        let json = refs.fields(r#"[{"name":"user","field_type":"object","required":true,"ref_model_key":"App/User","extra":42}]"#).unwrap();
+        let fields: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(fields[0]["ref_model_id"], "1");
+        assert_eq!(fields[0]["description"], "");
+        assert_eq!(fields[0]["extra"], 42);
+        assert!(fields[0].get("ref_model_key").is_none());
+        assert!(refs.resolve("Unknown").is_err());
+        refs.insert("3".into(), Some("App/User"), None);
+        assert!(refs.resolve("App/User").is_err());
+    }
 }

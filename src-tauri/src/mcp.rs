@@ -1495,13 +1495,15 @@ impl PiuMcp {
         let source_commit_id = p.source_commit_id.as_ref().map(|o| o.as_deref());
         let req = db::update_request(
             &p.request_id,
-            p.name.as_deref(),
-            p.config.as_deref(),
-            p.collection_id.as_deref(),
-            p.sort_order,
-            false,
-            source_commit_id,
-            p.expected_version,
+            db::UpdateRequestParams {
+                name: p.name.as_deref(),
+                config: p.config.as_deref(),
+                collection_id: p.collection_id.as_deref(),
+                sort_order: p.sort_order,
+                source_commit_id,
+                expected_version: p.expected_version,
+                ..Default::default()
+            },
         )
         .await
         .map_err(mcp_err)?;
@@ -2668,13 +2670,11 @@ impl PiuMcp {
 
         let updated_req = db::update_request(
             &p.request_id,
-            None,
-            Some(&config_str),
-            None,
-            None,
-            false,
-            None,
-            Some(req.version),
+            db::UpdateRequestParams {
+                config: Some(&config_str),
+                expected_version: Some(req.version),
+                ..Default::default()
+            },
         )
         .await
         .map_err(mcp_err)?;
@@ -2721,13 +2721,11 @@ impl PiuMcp {
 
         let updated_req = db::update_request(
             &p.request_id,
-            None,
-            Some(&config_str),
-            None,
-            None,
-            false,
-            None,
-            Some(req.version),
+            db::UpdateRequestParams {
+                config: Some(&config_str),
+                expected_version: Some(req.version),
+                ..Default::default()
+            },
         )
         .await
         .map_err(mcp_err)?;
@@ -3096,13 +3094,11 @@ impl PiuMcp {
 
             match db::update_request(
                 &link.request_id,
-                None,
-                Some(&config_str),
-                None,
-                None,
-                false,
-                None,
-                Some(req.version),
+                db::UpdateRequestParams {
+                    config: Some(&config_str),
+                    expected_version: Some(req.version),
+                    ..Default::default()
+                },
             )
             .await
             {
